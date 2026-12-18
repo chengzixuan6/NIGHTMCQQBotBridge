@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
 STATS_FILE = ROOT / "stats" / "traffic.json"
 REPO = os.environ.get("GITHUB_REPOSITORY", "chengzixuan6/NIGHTMCQQBotBridge")
-TOKEN = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+TOKEN = os.environ.get("STATS_TOKEN") or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
 START_MARK = "<!-- STATS:START -->"
 END_MARK = "<!-- STATS:END -->"
 

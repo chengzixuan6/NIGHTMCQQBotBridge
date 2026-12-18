@@ -17,7 +17,10 @@ jobs:
 
       - name: Update README stats block
         env:
+          # release 下载次数用默认 GITHUB_TOKEN 即可；traffic 接口（访问量/克隆数）需要仓库 push 权限的 PAT，
+          # 存放在仓库 Secret「STATS_TOKEN」里（未配置时 traffic 会显示“暂不可用”）
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATS_TOKEN: ${{ secrets.STATS_TOKEN }}
         run: python3 tools/update_readme_stats.py
 
       - name: Commit changes
