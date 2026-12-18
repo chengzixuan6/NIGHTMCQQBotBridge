@@ -93,6 +93,44 @@ class FakeSender:
     async def get_me(self):
         return True, {"id": "bot_openid", "username": "测试机器人"}, ""
 
+    # ---- 官方群管理 / 撤回 / 禁言 / 入群申请 / 成员等（测试替身） ----
+    async def recall_group_message(self, group_openid, message_id):
+        self.calls.append({"recall_group": (group_openid, message_id)})
+        if getattr(self, "fail_recall", False):
+            return SendResult(False, code=40064004, message="已超出消息撤回时限（code=40064004）", mode="recall")
+        return SendResult(True, mode="recall")
+
+    async def recall_c2c_message(self, user_openid, message_id):
+        self.calls.append({"recall_c2c": (user_openid, message_id)})
+        return SendResult(True, mode="recall")
+
+    async def set_restrict_chat_setting(self, group_openid, members, global_rule=None):
+        self.calls.append({"mute_set": (group_openid, members, global_rule)})
+        return SendResult(True, mode="group", data={})
+
+    async def batch_remove_members(self, group_openid, member_openids):
+        self.calls.append({"batch_remove": (group_openid, list(member_openids))})
+        return SendResult(True, mode="group", data={"remove_members_result": "success"})
+
+    async def get_mute_state(self, group_openid):
+        self.calls.append({"mute_state": group_openid})
+        return True, {"global_rule": {"mode": "none"}, "members": [{"member_openid": "MO_1", "mute_expire_at": "2099-01-01T00:00:00+08:00"}]}, ""
+
+    async def get_join_requests(self, group_openid, cursor="", limit=20):
+        return True, {"list": [{"join_request_id": "JR_1", "member_openid": "MO_NEW", "username": "新人"}], "next_cursor": ""}, ""
+
+    async def approve_join_request(self, group_openid, member_openid, op, join_request_id=None, reject_reason=None, add_to_member_blacklist=False):
+        self.calls.append({"join_action": (group_openid, member_openid, op, join_request_id)})
+        return SendResult(True, mode="group", data={})
+
+    async def get_group_announces(self, group_openid, cursor=None, limit=None):
+        return True, {"announces": [{"type": "announcement", "content": "群公告正文\n第二行", "publish_time": "2026-01-01T10:00:00+08:00",
+                                    "pinned": True, "publisher_openid": "OP", "publisher_name": "群主", "read_count": 12,
+                                    "images": ["https://example.com/a.png"]}], "next_cursor": ""}, ""
+
+    async def generate_url_link(self, callback_data=None):
+        return True, {"data": {"url": "https://bot.q.qq.com/s/xxxx"}}, ""
+
 
 def make_bridge(config, official_online=True, onebot_online=True):
     hub = DummyWsHub()

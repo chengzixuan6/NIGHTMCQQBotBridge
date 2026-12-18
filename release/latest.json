@@ -1,7 +1,7 @@
 {
-  "version": "1.0.7",
-  "url": "NIGHTMCQQBotBridge-1.0.7.zip",
-  "sha256": "ced3379cf31e76738fc97c66b59c917ce6d672206e4e9a27ef64e3126c15e6c3",
-  "notes": "v1.0.7\n\n- 项目更名为 NIGHTMCQQBotBridge\n- 新增绿色便携版（自带 Python 运行时，解压即用）\n- 在线对话支持引用回复（官方 message_reference，失败自动去掉引用重发）\n- 掉线提示以系统行显示在对应群/私聊对话中\n- 包含 v1.0.1 ~ v1.0.6 的全部功能与修复",
-  "published_at": "2026-12-18T16:37:43Z"
+  "version": "1.0.8",
+  "url": "NIGHTMCQQBotBridge-1.0.8.zip",
+  "sha256": "235c650bc0294eba1665600fb4338579b7745d960ba48fd656d136d6d6b9c6bd",
+  "notes": "NIGHTMCQQBotBridge v1.0.8\n\n在线对话：\n- 回复：气泡顶部显示「↩ 回复 @某某：…」引用行；「回复」与「引用」互斥\n- 撤回：消息旁「撤回」按钮，官方 DELETE 接口优先（2 分钟内），失败回退野机 delete_msg；撤回后气泡显示「该消息已撤回」\n- 搜索聊天记录（服务端关键字搜索，防抖）与导出聊天记录（txt）\n- 会话置顶（星标，数据库持久化，置顶排最前）\n- 头像：群头像 / QQ 头像（加载失败回退彩色首字头像），消息气泡与成员列表均带头像\n- 右侧面板默认展开、可收起：成员 / 资料 / 公告 / 入群申请 / 联系人（不再用抽屉）\n- 群公告卡片化排版（类型、置顶、时间、阅读数、正文、图片预览、发布人、分页加载）\n- 入群申请列表与通过/拒绝（官方 join_request_list / approval_join_request）\n- 查询禁言状态（官方 restrict_chat_setting，回退野机 get_group_shut_list），成员行显示「禁言中」\n- 群成员管理：禁言/解禁优先官方 restrict_chat_setting、移出优先官方 batch_remove_members，失败回退野机；改名片仅野机\n- 私聊：拉取官方用户信息（/v2/users/{openid}/info：昵称、头像、allow_proactive_msg、union_openid）\n\n其他：\n- 映射管理新增「一键自动配对所有人」按钮（自动确认群 + 用户，含已有候选，不覆盖已确认）\n- 自动配对不再使用好友备注名参与用户评分，提高准确性\n- 测试工具新增「官方 API 工具箱」：36 个已适配的 QQ 官方 OpenAPI 接口（消息/撤回/富媒体/群信息/群成员/入群申请/群黑名单/群禁言/菜单/分享链接等）通用调用，可一键填入群 openid / 用户 openid，带中文错误解释\n\n保留 v1.0.1~v1.0.7 全部功能。",
+  "published_at": "2026-12-18T18:34:36Z"
 }

@@ -59,7 +59,7 @@ NIGHTMCQQBotBridge/
 │  ├─ bridge/              router.py（核心路由）、mapping.py、matcher.py、bindcode.py、dedupe.py、health.py、offline_notice.py、ratelimit.py
 │  └─ api/                 auth / config / dashboard / mappings / bindcodes / logs / official / test / system / update / chat / ws
 ├─ tools/mock_onebot.py    模拟野机的 OneBot v11 实现（WS + HTTP + 控制口）
-├─ tests/                  pytest（108 个用例）
+├─ tests/                  pytest（126 个用例）
 ├─ web/                    Vue3 + Vite + TS + Element Plus + Pinia + Router + ECharts
 │  └─ dist/                构建产物（FastAPI 静态托管，离线可用，不依赖外网 CDN/字体）
 ├─ data/                   运行时生成：config.json、app.db、auth.json、secret.key、backups/
@@ -419,6 +419,8 @@ Header: Authorization: Bearer <token>   （或 ?access_token=）
 3. **自动配对**（`bridge/matcher.py`）
    - 群：群名相似度（0.55）+ 人数接近度（0.25）+ 机器人管理员身份一致性（0.20），默认阈值 `0.8`；
    - 用户：在同一已确认群内比较 昵称/群名片相似度（0.55）+ 角色（0.15）+ 头像 dHash 相似度（0.30，可关闭）。官方头像 `https://q.qlogo.cn/qqapp/{appid}/{openid}/100`，QQ 头像 `https://q1.qlogo.cn/g?b=qq&nk={qq}&s=100`；
+   - **好友备注名（remark）不参与用户评分**（备注是号主自己起的名字，往往和对方昵称/群名片无关，带进去只会拉低准确率）；只用成员昵称、群名片、角色、头像；
+   - **一键自动配对所有人**：映射管理页右上角按钮「一键自动配对所有人」→ 拉取野机目录 → 按阈值自动配对群和用户并直接确认（包括已有候选）；只处理未绑定的虚拟群 / 虚拟用户，不覆盖已确认映射；低于阈值 70% 的不配对。对应接口 `POST /api/mappings/auto_match`；
    - 群：达到阈值且 `auto_confirm_group=true` 自动确认；否则进入候选；**绝不覆盖已 confirmed**；
    - 用户：默认只进候选（`auto_confirm_user=false`），需人工确认；拒绝的候选号会进入拒绝列表不再重复提议。
 
@@ -559,8 +561,10 @@ Header: Authorization: Bearer <token>   （或 ?access_token=）
 - 测试：`POST /test/send`、`POST /test/official/query`、`POST /test/uplink`、`POST /test/pull_directory`、`POST /test/inject_event`（需开发开关）、`POST /test/offline_notice`
 - 系统：`GET /system/info`、`POST /system/backup`、`GET /system/backups`、`GET /system/backup/download`、`POST /system/restore`、`GET /system/logs/download`、`POST /system/restart`
 - 在线更新：`GET /system/update/info`、`POST /system/update/check`、`POST /system/update/install_from_url`、`POST /system/update/install_from_manifest`、`POST /system/update/upload`（multipart：`file`、`sha256`、`restart`）、`POST /system/update/rollback`、`POST /system/update/delete_package`
-- 在线对话：`GET /chat/conversations`、`GET /chat/history?chat_type=&target_id=&limit=&before_id=`、`POST /chat/send`、`GET /chat/group/detail?group_id=`、`POST /chat/group/refresh`、`GET /chat/group/announces?group_id=`、`POST /chat/group/member_action`、`GET /chat/private/detail?qq_id=`
-- 实时推送：`WS /api/ws`（状态、日志尾随、通知、映射变更、`chat_message` 在线对话新消息）
+- 在线对话：`GET /chat/conversations`、`GET /chat/history?chat_type=&target_id=&limit=&before_id=&q=`（`q` 关键字搜索）、`GET /chat/export?chat_type=&target_id=`（导出 txt）、`POST /chat/send`、`POST /chat/recall`（撤回）、`GET /chat/group/detail?group_id=`、`POST /chat/group/refresh`、`GET /chat/group/announces?group_id=&cursor=&limit=`、`POST /chat/group/member_action`（官方优先 → 野机回退）、`GET /chat/group/mute_state?group_id=`（查询禁言状态）、`GET /chat/group/join_requests?group_id=`、`POST /chat/group/join_request_action`（入群申请 通过/拒绝）、`GET /chat/private/detail?qq_id=`、`POST /chat/private/user_info`（官方用户信息）、`GET/POST /chat/pins`（会话置顶）
+- 官方 API 工具箱：`GET /official/endpoints`（全部已适配官方接口目录）、`POST /official/call`（通用调用）、`POST /official/share_link`（生成机器人分享链接）
+- 映射：`POST /mappings/auto_match`（一键自动配对所有人）
+- 实时推送：`WS /api/ws`（状态、日志尾随、通知、映射变更、`chat_message` 在线对话新消息、`chat_recalled` 消息被撤回）
 
 ---
 
@@ -572,47 +576,56 @@ Header: Authorization: Bearer <token>   （或 ?access_token=）
 3. **官方机器人**：AppID/AppSecret（掩码 + 显示切换）、沙箱、intents 高级项、超时、连接/断开/刷新 token、token 倒计时、机器人自身信息。
 4. **OneBot 上联**：连接方式（正向/反向/HTTP）、地址列表或监听端口、token（可随机生成）、重连/心跳/动作超时/拉取间隔、忽略名单、状态、测试连接、拉取群列表/成员。
 5. **OneBot 下联**：正向 WS 端口/路径/token、HTTP API、反向 WS、HTTP POST 上报 + secret、self_id、只读开关、允许下游发送（打开前弹出风险确认并要求确认）、下游客户端列表、连接示例。
-6. **映射管理**：群映射 / 用户映射 / 候选待确认 三 Tab；搜索防抖、筛选、排序、服务端分页、绑定/解绑/确认/拒绝、批量、CSV 导入导出、从野机拉取并扫描。
+6. **映射管理**：群映射 / 用户映射 / 候选待确认 三 Tab；搜索防抖、筛选、排序、服务端分页、绑定/解绑/确认/拒绝、批量、CSV 导入导出、从野机拉取并扫描（生成候选）、**一键自动配对所有人**（自动确认群 + 用户）。
 7. **绑定码管理**：指令名、有效期、回复文案、回执、待使用码列表、撤销、手动生成、登录安全设置、流程图。
 8. **消息与日志**：WebSocket 实时尾随、筛选（关键字/级别/分类）、暂停/继续、导出、清空、最多渲染最近 500 条。
 9. **掉线提示**：掉线阈值、三个场景文案/开关/渠道/冷却/变量、场景二 retcode 与文案、按场景测试发送。
 10. **配置 / 诊断**：一键自检（token、网关、野机、映射、群权限、全量消息、主动消息、发送开关、掉线提示、端口…）+ 处理建议 + 常见问题速查。
-11. **测试工具**：测试发送（仅允许发送时可用）、官方 `/info` `/bot_state` `/announces` `/users/@me` 查询、野机动作查询、拉取目录并自动配对、开发模式伪造事件注入（默认关，可在页面开启）。
+11. **测试工具**：测试发送（仅允许发送时可用）、官方 `/info` `/bot_state` `/announces` `/users/@me` 查询、野机动作查询、拉取目录并自动配对、开发模式伪造事件注入（默认关，可在页面开启），以及**官方 API 工具箱**：已适配的 36 个 QQ 官方 OpenAPI 接口（消息、撤回、群成员、入群申请、群黑名单、群禁言、富媒体上传、自定义菜单、分享链接等），选择接口 → 填参数（可一键填入已绑定群的 group_openid / 已确认用户的 openid）→ 调用并显示 JSON 结果与中文错误解释。
 12. **系统**：版本/路径/运行时长、数据目录、SQLite 在线备份/下载/恢复（恢复前自动备份当前库）、日志下载、修改密码、重启服务、退出登录，以及**在线更新**（检查更新、链接安装、上传 zip、更新记录与回滚、更新设置）。
 
 ### 15.1 在线对话与群管理（`/chat`）
 
-左侧导航「在线对话」，三栏布局：**会话列表 | 聊天窗口 | 抽屉（群资料 / 成员管理 / 群公告 / 联系人）**。
+左侧导航「在线对话」，三栏布局：**会话列表 | 聊天窗口 | 右侧面板（群信息 / 成员管理 / 群公告 / 入群申请 / 联系人，默认展开，可一键收起）**。
 
 **会话列表**
 - 列出所有**已确认映射**的群（真实群号）与私聊联系人（按真实 QQ 聚合，可能同时挂 `member_openid` 与 `user_openid`）；未绑定真实号码的不会出现（先去「映射管理」绑定）；
+- **头像**：群显示群头像（`p.qlogo.cn/gh/<群号>/<群号>/100`），私聊显示 QQ 头像（`q1.qlogo.cn/g?b=qq&nk=<QQ>&s=100`），加载失败自动回退为彩色首字头像；
 - 搜索（群名 / 群号 / 昵称 / QQ / openid）、按类型筛选（全部 / 群聊 / 私聊）、显示最后一条消息与时间、未读数（其它会话收到新消息时计未读，点开清零）、最近活跃排前；
+- **置顶**：每个会话右侧有星标按钮（鼠标悬停显示），点击置顶 / 取消置顶；置顶会话始终排在最前（橙色底纹 + 实心星标），置顶列表保存在数据库 `meta_kv`（重启后保留，最多 50 个）；
 - 支持 `/chat?key=g:<群号>` / `/chat?key=p:<QQ>` / `/chat?type=group&id=123` 直达会话。
 
 **聊天窗口**
 - 历史消息来自 `messages` 表（最近 `policy.message_retention_days` 天，向上滚动/「加载更早的消息」分页每次 50 条）；新消息通过 WebSocket 实时追加并自动滚到底部；
-- 入站气泡：头像（首字）、群名片/昵称、真实 QQ、群主/管理员标签、来源（官方/野机）；出站气泡：模式标签（被动回复 / 主动消息 / 回退野机 / 被动+主动 / 经野机 / 未发送）、失败状态与中文错误；
+- **头像**：入站消息显示发言人 QQ 头像 + 名字（群名片优先）/ 真实 QQ / 群主·管理员标签 / 来源（官方/野机）；出站消息显示机器人头像（self_id 的 QQ 头像）+ 模式标签（被动回复 / 主动消息 / 回退野机 / 被动+主动 / 经野机 / 未发送）、失败状态与中文错误；
 - 消息内容按 OneBot 消息段渲染：文本、`@`（显示成员名片）、图片（可点击放大预览）、表情/语音/视频/文件、链接；老记录没有消息段时按文本摘要显示；掉线提示等 `notice` 记录以居中系统行显示；
-- **回复 / 引用**：入站消息点「回复」= 真·引用回复（把该官方消息的 `msg_id` 作为 `message_reference.message_id` 传给官方接口，官方不支持/消息过期时自动去掉引用重发一次保证送达）；点「引用」= 把原消息文本带进输入框；
+- **回复（带引用显示）**：入站消息点「回复」→ 输入区出现「回复 @某某：内容摘要」标签，发送时把该官方消息的 `msg_id` 作为 `message_reference.message_id` 传给官方（官方不支持/消息过期时自动去掉引用重发一次保证送达）；发送出的气泡顶部会显示「↩ 回复 @某某：…」引用行（`extra.reply_to` 落库，刷新历史后仍在）；点「引用」= 把原消息文本以「引用：…」的形式带进输入框（「回复」与「引用」互斥，点一个会清掉另一个）；
+- **撤回**：消息时间旁有「撤回」按钮（有官方 msg_id 或野机消息 ID 的消息都有）：优先调官方 `DELETE /v2/groups/{openid}/messages/{msg_id}`（单聊 `DELETE /v2/users/{openid}/messages/{msg_id}`），官方失败（超过 2 分钟 40064004、无权限 40062003、机器人不在线等）时回退野机 `delete_msg`；成功后气泡变为虚线「该消息已撤回」并标注已撤回（其它打开着的面板通过 WebSocket `chat_recalled` 同步）；官方限制：2 分钟内，普通成员机器人只能撤回自己的消息，机器人是群管理员时才能撤回普通群成员的消息；
+- **搜索聊天记录**：标题栏放大镜按钮打开搜索条，输入关键字（防抖自动搜索，服务端 `ilike` 匹配文本摘要），只显示命中的记录，清空即恢复；有更多时继续显示「加载更早的消息」；
+- **导出聊天记录**：右上角菜单「导出聊天记录（txt）」下载当前群/私聊全部记录（`[时间] 发言人: 内容`，已撤回的会标注）；
 - **消息记录来源说明**：官方 QQ 机器人 API **没有历史消息查询接口**，本页显示的只是 NIGHTMCQQBotBridge 运行期间机器人**实际收到过**并写入 `messages` 表的记录（`GROUP_AT_MESSAGE_CREATE`、开启全量消息后的 `GROUP_MESSAGE_CREATE`、野机 `message` 事件、以及管理员/下游发出去的消息）。机器人离线期间、服务未启动之前、或群主未开启「接收全部群消息」时群里没 @ 机器人的消息都不会有记录——这段时间只能靠野机在线时的野机入站事件补齐；开启全量消息后请重启或等群内再发消息即可看到新记录；
-- 日期分隔（今天 / 昨天 / 日期）、消息时间、消息编号 `#id`；每条消息可「引用」（把内容带入输入框）或「复制 QQ」。
+- 日期分隔（今天 / 昨天 / 日期）、消息时间、消息编号 `#id`；每条消息可「引用」或「复制 QQ」。
 
 **输入区（发送）**
-- 文本（Enter 发送，Shift+Enter 换行，自动换行高度）、**@成员**（成员选择弹窗：搜索 / @全体成员）、**图片**（选择文件 / **Ctrl+V 直接粘贴剪贴板图片** / 图片 URL；本地图片以 data URL 上传，>5MB 会提示，一次最多 9 张）、表情、**常用语**（保存在浏览器 localStorage，可增删，点击插入）、引用；
+- 文本（Enter 发送，Shift+Enter 换行，自动换行高度）、**@成员**（成员选择弹窗：带头像、搜索 / @全体成员）、**图片**（选择文件 / **Ctrl+V 直接粘贴剪贴板图片** / 图片 URL；本地图片以 data URL 上传，>5MB 会提示，一次最多 9 张）、表情、**常用语**（保存在浏览器 localStorage，可增删，点击插入）、引用、回复；
 - **高级**：发送渠道（`自动`：官方优先 → 被动回复 → 主动消息 → 按配置回退野机；或 `仅经野机` 直接走 OneBot `send_group_msg / send_private_msg`）、**以 Markdown 发送**（官方群聊 `msg_type=2`，正文即 Markdown；单聊不可用）、**按钮 keyboard**（JSON 对象，随文本消息一起发送，指令按钮 `action.type=2` 点击后客户端输入「@机器人 data」，管理员补全后以 `GROUP_AT_MESSAGE_CREATE` 回到桥接并转发下游）；
 - 发送成功后清空输入并刷新历史；失败会弹出中文原因（未绑定、只读、频控、被动超限、富媒体上传失败等），失败记录也会显示在气泡里（红色 + 错误信息）；
 - 管理员在面板发消息**不受「只读模式 / 允许下游发送」开关限制**（那是给下游 OneBot 客户端的）；仍遵守白/黑名单、每群每分钟自动回复上限、被动→主动→回退策略；
-- 发送消息写入 `messages` 表（`direction=outbound`，`extra.mode`、`extra.segments`、`extra.sender`），同时写入日志分类 `chat` / `send`。
+- 发送消息写入 `messages` 表（`direction=outbound`，`extra.mode`、`extra.segments`、`extra.sender`、`extra.reply_to`、`extra.wild_message_id`），同时写入日志分类 `chat` / `send`。
 
-**群详情 / 成员管理 / 群公告（右侧抽屉）**
-- **群资料**：真实群号、官方群 openid、映射状态/来源/置信度/虚拟别名、官方 `/info` 与 `/bot_state`（群名、人数、入群时间、机器人是否管理员、管理员权限）、野机目录（群名、人数、群主 QQ、更新时间、数据来源）；
-- **成员管理**：野机目录里的群成员（群主 → 管理员 → 成员排序），搜索、角色标签、官方映射是否已绑定；每行「管理」菜单（**经野机 OneBot 接口执行**，需要野机在线）：禁言 10 分钟 / 1 小时 / 1 天、解除禁言（`set_group_ban`）、设置群名片（`set_group_card`）、移出本群（`set_group_kick`，二次确认）、复制 QQ；「从野机刷新成员」实时调用 `get_group_member_list` + `get_group_info` 并落库（只更新该群，不影响其它群缓存）；
-- **群公告**：调用官方 `/v2/groups/{openid}/announces` 获取群公告 / 入群须知（原样 JSON 展示；无权限时给出提示）；
-- **联系人资料（私聊）**：QQ 号、是否好友（野机好友列表 + 备注）、是否具备 `user_openid` 映射（没有时提示官方单聊可能失败）、全部 openid 映射（类型、昵称、名片、角色、来源、置信度、最近活跃）、出现过的群（点已绑定的群可直接切换过去）；
-- 顶部「刷新」按钮：群聊 = 刷新官方资料 + 野机成员 + 会话列表；私聊 = 刷新联系人资料；
-- 下拉菜单：复制群号 / QQ、复制 openid、去映射管理、重新加载历史消息。
+**右侧面板（群聊默认展开，点标题栏「群信息 / 联系人」按钮或面板右上角箭头收起 / 展开）**
+- **成员**（默认 Tab）：带 QQ 头像的成员列表（群主 → 管理员 → 成员排序）、搜索；角色标签、是否已绑定官方映射；每行「⋮」菜单：禁言 10 分钟 / 1 小时 / 1 天、解除禁言、设置群名片…（仅野机）、复制 QQ、复制 openid、移出本群…（二次确认）；工具栏「刷新」从野机 `get_group_member_list` + `get_group_info` 拉取并落库（只更新该群）；工具栏「🔒 查询禁言状态」显示当前禁言中的成员数（成员行打「禁言中」标签）与全员禁言模式：
+  - 禁言 / 解禁：**优先官方接口** `POST /v2/groups/{openid}/restrict_chat_setting`（`op: add/del`、`mute_expire_at` RFC3339，最长 30 天，需要机器人是群管理员且该成员有 `member_openid` 映射），失败自动回退野机 `set_group_ban`；
+  - 移出：**优先官方** `POST /v2/groups/{openid}/batch_remove_members`，失败回退野机 `set_group_kick`；
+  - 改群名片：官方没有对应接口，仅野机 `set_group_card`（野机离线时提示）；
+  - 查询禁言状态：优先官方 `GET /v2/groups/{openid}/restrict_chat_setting`（`global_rule` + 正在禁言的成员列表），失败回退野机 `get_group_shut_list`；返回结果会标明来源（官方接口 / 野机）；
+- **资料**：真实群号、官方群 openid、映射状态/来源/置信度/虚拟别名、官方 `/info` 与 `/bot_state`（群名、人数、入群时间、机器人是否管理员、管理员权限）、野机目录（群名、人数、群主 QQ、更新时间）；「刷新官方资料 + 野机成员」按钮；
+- **公告**（不再是 JSON 代码块）：调官方 `/v2/groups/{openid}/announces` 后**整齐排版**为卡片列表——类型标签（群公告 / 入群须知）、置顶标签、发布时间、阅读数、正文（保留换行）、图片缩略图（可点击放大预览）、发布人；支持游标分页「加载更多公告」；无权限 / 无公告给出明确提示；
+- **入群申请**：调官方 `/v2/groups/{openid}/join_request_list` 列出待处理申请（头像、昵称、member_openid、申请 ID、验证信息 / 风险提示），每条有「通过」「拒绝」按钮（拒绝可填理由）→ 官方 `/v2/groups/{openid}/approval_join_request/{member_openid}`；需要机器人是群管理员；
+- **联系人（私聊）**：头像、QQ 号、是否好友（野机好友列表 + 备注）、是否有 `user_openid` 映射、**「拉取官方用户信息」按钮**（调 `/v2/users/{user_openid}/info`，显示官方昵称、头像、是否允许主动消息 `allow_proactive_msg`、union_openid，并写回映射）、全部 openid 映射、出现过的群（点已绑定的群直接切换）；
+- 标题栏「刷新」按钮：群聊 = 刷新官方资料 + 野机成员 + 会话列表；私聊 = 刷新联系人资料；下拉菜单：复制群号 / QQ、复制 openid、导出聊天记录、重新加载历史消息、去映射管理。
 
-> 依赖：群详情里的官方资料 / 公告需要官方机器人在线；成员列表 / 禁言 / 踢人 / 改名片需要野机在线（动作经野机执行，面板会提示）。没有野机目录时成员列表会回退成「在该群出现过的已确认用户」。
+> 依赖：官方资料 / 公告 / 入群申请 / 官方用户信息 / 禁言查询（官方通道）需要官方机器人在线且机器人是群管理员或接口已开通；野机目录 / 野机通道（禁言、改名片、踢人回退、`get_group_shut_list`）需要野机在线。没有野机目录时成员列表会回退成「在该群出现过的已确认用户」。
 
 界面支持深色/浅色主题切换（跟随首次系统偏好并记忆），左侧导航可折叠，顶部状态栏实时徽标（官方/野机/下游数/CPU/内存/运行时长），统一 8px 间距与圆角卡片，1366×768 与 1920×1080 布局正常；无浏览器原生 `alert/confirm`；前端完全离线（Element Plus、图标、ECharts 均打包进 `web/dist`，无外网 CDN 与在线字体）。
 
@@ -629,8 +642,10 @@ Header: Authorization: Bearer <token>   （或 ?access_token=）
 | 5 | 关掉野机，再发一条群 @机器人 消息；再模拟官方掉线 | 野机掉线：官方机器人用该消息 `msg_id` 被动回复面板配置的「OneBot 已掉线」文案；野机恢复后不再提示。官方掉线（或填错 Secret）：野机 `send_group_msg` 发送「官方机器人已掉线」文案（需开启该场景）；两者都掉线只记日志并告警。文案与冷却在面板修改后立即生效 |
 | 6 | 同一条群消息两端都收到 | 下游只收到一次，`messages` 中另一条 `status=dedup`，日志 `dedupe` 分类有记录；机器人自己发出的消息/回显不会成为新入站 |
 | 7 | 重启服务（`start.bat` 或系统页重启） | `data/config.json`、`app.db`（映射、虚拟 ID、消息 ID 映射、候选、绑定码）保留；日志与接口中没有任何密钥明文（仅掩码） |
-| 8 | `.venv\Scripts\python.exe -m pytest`；WebUI 在 1366×768 / 1920×1080 | 108 个用例全绿；布局正常、无横向滚动条错乱 |
+| 8 | `.venv\Scripts\python.exe -m pytest`；WebUI 在 1366×768 / 1920×1080 | 126 个用例全绿；布局正常、无横向滚动条错乱 |
 | 9 | 系统 → 在线更新：填写清单链接点「检查更新」，或填更新包直链 / 上传 zip → 安装 | 发现新版本后确认安装：自动下载/校验 SHA-256 与 zip 结构 → 备份当前版本 → 覆盖 app/ 与 web/dist/（data/、logs/ 不受影响）→ 依赖有变化时自动安装 → 自动重启；更新记录里可查看并「回滚到此前版本」 |
+| 13 | 在线对话：对一条入站消息点「回复」并发出去；点某条消息的「撤回」；点会话星标置顶；点「群信息」收起 / 展开右侧面板；打开「公告」「入群申请」；点「查询禁言状态」；对成员执行禁言 | 发送后的气泡顶部显示「↩ 回复 @某某：…」；「回复」与「引用」标签互斥；撤回成功后气泡显示「该消息已撤回」；置顶会话排在最前且重启后保留；右侧面板默认展开可收起；群公告以卡片（正文/时间/阅读数/图片/发布人）展示；入群申请可通过 / 拒绝；禁言状态显示禁言中成员；禁言优先官方接口失败回退野机 |
+| 14 | 映射管理点「一键自动配对所有人」；测试工具打开「官方 API 工具箱」调用一个接口 | 返回自动配对结果（群 / 用户数量）且不再用好友备注名参与打分；工具箱列出全部接口、调用后返回 JSON 结果 |
 | 10 | 映射管理绑定 10 位真实 QQ（如 2345678901），以及真实群号（如 123456789） | 保存成功，不再提示「QQ 号不能使用虚拟号段」；下游事件 / `get_*` 返回真实 QQ 号；未绑定用户/群的新虚拟 ID 为 11 位（群 20000000000+、用户 21000000000+），旧虚拟 ID 别名继续可解析 |
 | 11 | 下游调用 `send_group_msg` 带 `markdown` + `keyboard`（附 echo） | 官方接口收到 `msg_type=2` + `markdown` + `keyboard` 且不含 `content`；不带这两个参数时与原来完全一致；被动失败转主动重试两次都带；回退野机时只发纯文本、不带键盘；`keyboard` 非对象或 `markdown` 非字符串/对象返回 `retcode=1400` 及对应中文提示 |
 | 12 | 左侧「在线对话」：选择已绑定群 → 看到历史入站/出站/掉线提示消息；发文本 / @成员 / 粘贴图片；对一条官方入站消息点「回复」；另开程序在群里发消息 | 聊天窗口实时出现新消息并自动滚动；发出的消息出现在气泡里并标注模式（被动回复 / 主动消息 / 回退野机 / 经野机）；「回复」向官方接口带 `message_reference`（失败自动去掉引用重发）；「成员」抽屉可看群成员并（野机在线时）禁言 / 改名片 / 踢人；「群公告」可获取公告；私聊会话可看到 openid 映射与共同群 |
@@ -718,16 +733,16 @@ Compress-Archive -Path app,web\dist,tools,tests,requirements.txt,README.md,start
 ```
 
 发布前把 `app/__init__.py` 的 `__version__` 改成新版本号；把 `qqbridge-<version>.zip` 与 `latest.json` 放到任意可访问的 HTTP(S) 位置即可。
-本仓库 `release/` 目录已附带最新更新包（`NIGHTMCQQBotBridge-1.0.7.zip` + `latest.json` + `.sha256`）；GitHub Releases（标签 `v1.0.7`）附带：
+本仓库 `release/` 目录已附带最新更新包（`NIGHTMCQQBotBridge-1.0.8.zip` + `latest.json` + `.sha256`）；GitHub Releases（标签 `v1.0.8`）附带：
 
 | 资产 | 说明 |
 |---|---|
-| `NIGHTMCQQBotBridge-v1.0.7-portable.zip` | 绿色便携版：自带 Python 3.12 运行时与全部依赖，解压即用（不含 README） |
-| `NIGHTMCQQBotBridge-1.0.7.zip` | 在线更新包（在「系统 → 在线更新」上传安装，或上传到自己的服务器后配 `latest.json` 使用） |
+| `NIGHTMCQQBotBridge-v1.0.8-portable.zip` | 绿色便携版：自带 Python 3.12 运行时与全部依赖，解压即用（不含 README） |
+| `NIGHTMCQQBotBridge-1.0.8.zip` | 在线更新包（在「系统 → 在线更新」上传安装，或上传到自己的服务器后配 `latest.json` 使用） |
 | `latest.json` | 更新清单（version / url / sha256 / notes） |
 | Source code (zip/tar.gz) | 源代码（GitHub 自动生成） |
 
-版本历史：v1.0.1 默认端口 18765 + 在线更新；v1.0.2 修复重复消息与图片发送；v1.0.4 修复 10 位真实 QQ/群号绑定 + 下联 markdown/keyboard 透传；v1.0.5 新增「在线对话」页面；v1.0.6 在线对话支持「回复」（引用官方消息 `message_reference`，失败自动去掉引用重发）并把掉线提示 `notice` 以系统行显示；v1.0.7 更名 NIGHTMCQQBotBridge、新增绿色便携版（自带运行时）。
+版本历史：v1.0.1 默认端口 18765 + 在线更新；v1.0.2 修复重复消息与图片发送；v1.0.4 修复 10 位真实 QQ/群号绑定 + 下联 markdown/keyboard 透传；v1.0.5 新增「在线对话」页面；v1.0.6 在线对话支持「回复」（引用官方消息 `message_reference`，失败自动去掉引用重发）并把掉线提示 `notice` 以系统行显示；v1.0.7 更名 NIGHTMCQQBotBridge、新增绿色便携版（自带运行时）；v1.0.8 在线对话大升级（回复引用显示、撤回、搜索、导出、置顶、头像、右侧常驻可收起面板、群公告卡片化、入群申请、禁言查询、官方优先的群管理）、一键自动配对所有人（不用好友备注名）、官方 API 工具箱（36 个接口）。
 
 自己打包绿色便携版：`python tools\build_portable.py`（会下载 Python 3.12 embeddable 运行时，复制当前 `.venv` 的 site-packages，输出到系统临时目录 `nightmc_build\`）。
 
@@ -757,6 +772,15 @@ A：能看、能回复，但要明白数据来源：**QQ 官方机器人 API 没
   - 管理员在面板/测试工具发出的、下游 `send_*` 代发的、掉线提示发出的（`outbound` / `notice`）。
   机器人离线期间、服务启动之前、或群主没开全量消息时群里没 @ 机器人的消息**不会有记录**（官方没给，谁都拿不到；只有野机在线时的消息能补上）。要尽量完整：保持野机在线 + 让群主开启「接收全部群消息」。本页记录默认保留 `policy.message_retention_days` 天（7 天，可改）。
   回复：在任意消息上点「回复」= 引用回复该官方消息（`message_reference.message_id` = 该消息的官方 `msg_id`，官方不支持/过期会自动去掉引用重发）；点「引用」= 把原消息文本带进输入框；也可以直接 @成员、发图片/Markdown/按钮、禁言/改名片/踢人（经野机）、看群资料和群公告。
+
+**Q：撤回消息、禁言、入群申请这些为什么有时候失败？**
+A：这些是 QQ 官方接口的硬限制：① 撤回只能撤 2 分钟内的消息，普通成员机器人只能撤自己发的消息，机器人是群管理员才能撤普通群成员的消息（超时错误码 40064004、无权限 40062003，面板会显示中文提示）；② 设置禁言 / 查询禁言状态 / 入群申请列表与审批 / 批量移除成员都要求机器人是群管理员（有的还需要接口白名单），没有 `member_openid` 映射的成员官方接口无法操作，禁言 / 踢人会回退野机；③ 改群名片官方没有接口，只能经野机；④ 群公告 / 群资料接口只对白名单机器人开放（错误码 11253）。官方接口失败时面板提示里会带官方错误码的中文解释。
+
+**Q：回复（引用）消息为什么对方看到的是引用而不是普通回复？**
+A：点「回复」后气泡顶部会显示「↩ 回复 @某某：…」，发送时会把该官方消息的 `msg_id` 放进 `message_reference.message_id`（官方引用回复）；如果官方拒绝（消息过期、不支持引用）会自动去掉引用重新发送，保证消息送达，此时气泡仍保留「回复 …」标记。点「引用」则是把原消息文本以「引用：…」的形式带进输入框（普通消息）。
+
+**Q：官方 API 工具箱能做什么？**
+A：「测试工具 → 官方 API 工具箱」里列出了已适配的 36 个 QQ 官方 OpenAPI 接口（发送/撤回群聊与单聊消息、富媒体上传与分片上传、群信息、群公告、机器人状态、群成员列表/信息、批量移除成员、入群申请列表/审批/自动审批策略、群黑名单、群禁言查询/设置、机器人详情、频道列表、网关、分享链接、自定义菜单）。选接口 → 填参数（可一键填入已绑定的群 openid / 已确认用户 openid）→ 调用，直接返回 JSON 与中文错误解释。带「请求体·json」的参数会把 JSON 对象合并进请求体；`body` 参数用于填写完整请求体。
 
 **Q：为什么升级/更新后需要重新登录？**
 A：管理员会话保存在内存中，服务重启（包括在线更新后的自动重启）后需要重新输入管理员密码登录；配置、映射、虚拟 ID、消息 ID 映射等都在 `data/app.db` 与 `data/config.json` 中，不受影响。

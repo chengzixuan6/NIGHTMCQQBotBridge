@@ -5,7 +5,8 @@
         <el-icon><Collection /></el-icon>映射管理
         <span class="sub">真实群号 / 真实 QQ 号的唯一来源：人工绑定、身份码绑定、自动配对（候选）</span>
         <span class="spacer"></span>
-        <el-button type="primary" :loading="scanning" @click="doScan"><el-icon><Refresh /></el-icon>&nbsp;从野机拉取群列表并扫描</el-button>
+        <el-button :loading="scanning" @click="doScan"><el-icon><Refresh /></el-icon>&nbsp;从野机拉取并扫描（候选）</el-button>
+        <el-button type="primary" :loading="autoMatching" @click="autoMatchAll"><el-icon><MagicStick /></el-icon>&nbsp;一键自动配对所有人</el-button>
       </div>
 
       <el-tabs v-model="activeTab" @tab-change="onTabChange">
@@ -444,6 +445,34 @@ function onTabChange(name: any) {
 
 // ---------------- 扫描 / 批量 / 候选操作 ----------------
 const scanning = ref(false)
+const autoMatching = ref(false)
+
+async function autoMatchAll() {
+  try {
+    await ElMessageBox.confirm(
+      '一键自动配对所有人：会先拉取野机目录（群列表、群成员、好友），然后按当前「自动配对阈值」自动配对群和用户，并直接确认（包括已有候选）。\n\n' +
+      '· 只匹配尚未绑定的虚拟群 / 虚拟用户，不会覆盖已确认的映射；\n' +
+      '· 只使用群名、人数、管理员身份、昵称、群名片、角色、头像 dHash 打分，不使用好友备注名；\n' +
+      '· 低于阈值 70% 的不会被配对。建议完成后到「候选待确认」或用户列表检查。',
+      '一键自动配对所有人', { type: 'warning', confirmButtonText: '开始自动配对', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  autoMatching.value = true
+  try {
+    const r = await api('/mappings/auto_match', { method: 'POST', body: { pull: true } })
+    const extra = r.pull_error ? `（拉取提示：${r.pull_error}）` : ''
+    ElMessage.success({ message: `自动配对完成：群 ${r.groups_proposed + r.groups_confirmed} 个、用户 ${r.users_proposed + r.users_confirmed} 个${r.failed ? '，冲突/失败 ' + r.failed + ' 个' : ''}${extra}`, duration: 5000 })
+    await refreshCurrent()
+    await loadUsers()
+  } catch (e: any) {
+    ElMessage.error(e?.message || '自动配对失败')
+  } finally {
+    autoMatching.value = false
+  }
+}
+
 async function doScan() {
   scanning.value = true
   try {

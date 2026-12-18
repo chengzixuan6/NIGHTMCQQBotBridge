@@ -90,6 +90,17 @@ class MappingService:
             um = s.get(UserMap, int(row_id))
             return um.to_dict() if um else None
 
+    def update_user_meta(self, openid: str, updates: dict) -> None:
+        """把额外信息合并进 user_map.meta（不改动其它字段）。"""
+        with self._lock, db_session() as s:
+            um = s.execute(select(UserMap).where(UserMap.openid == openid)).scalar_one_or_none()
+            if um is None:
+                return
+            meta = dict(um.meta or {})
+            meta.update(updates or {})
+            um.meta = meta
+            um.updated_at = time.time()
+
     def ensure_group(
         self,
         group_openid: str,

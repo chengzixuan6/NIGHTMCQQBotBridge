@@ -132,7 +132,8 @@ class AutoMatcher:
     # ---- 用户打分 ----
     def score_user(self, um: dict, member: dict, avatar_sim: float | None = None) -> tuple[float, dict]:
         uname = [str(um.get("nickname") or ""), str(um.get("card") or "")]
-        mnames = [str(member.get("nickname") or ""), str(member.get("card") or ""), str(member.get("remark") or "")]
+        # 注意：好友备注名（remark）不参与匹配 —— 备注是用户自己起的，往往与本人昵称/群名片无关，会把匹配分数带偏
+        mnames = [str(member.get("nickname") or ""), str(member.get("card") or "")]
         best_name = 0.0
         for a in uname:
             for b in mnames:
@@ -157,13 +158,16 @@ class AutoMatcher:
         return score, detail
 
     # ---- 扫描 ----
-    async def scan(self) -> dict:
+    async def scan(self, auto_confirm_group: bool | None = None, auto_confirm_user: bool | None = None) -> dict:
+        """扫描并生成候选。auto_confirm_group / auto_confirm_user 为 None 时使用配置值（「一键自动配对所有人」会传 True 覆盖）。"""
         matching_cfg = self.config.section("matching")
         policy = self.config.section("policy")
         g_threshold = float(matching_cfg.get("group_threshold", 0.8) or 0.8)
         u_threshold = float(matching_cfg.get("user_threshold", 0.8) or 0.8)
-        auto_confirm_group = bool(matching_cfg.get("auto_confirm_group", True))
-        auto_confirm_user = bool(matching_cfg.get("auto_confirm_user", False))
+        if auto_confirm_group is None:
+            auto_confirm_group = bool(matching_cfg.get("auto_confirm_group", True))
+        if auto_confirm_user is None:
+            auto_confirm_user = bool(matching_cfg.get("auto_confirm_user", False))
         enable_avatar = bool(matching_cfg.get("enable_avatar_hash", True))
         app_id = str(self.config.get("official", "app_id", default="") or "")
         self_id = int(self.self_id_provider() or 0)

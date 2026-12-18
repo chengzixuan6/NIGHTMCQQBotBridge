@@ -19,6 +19,8 @@ export const useStatusStore = defineStore('status', {
     notifyTick: 0,
     chatEvents: [] as any[],
     chatTick: 0,
+    chatRecalledEvents: [] as any[],
+    chatRecalledTick: 0,
   }),
   actions: {
     async fetchStatus() {
@@ -73,6 +75,13 @@ export const useStatusStore = defineStore('status', {
             this.chatEvents.unshift(d)
             if (this.chatEvents.length > 300) this.chatEvents.length = 300
             this.chatTick++
+          }
+        } else if (msg.type === 'chat_recalled') {
+          const ev = msg.data
+          if (ev) {
+            this.chatRecalledEvents.unshift(ev)
+            if (this.chatRecalledEvents.length > 50) this.chatRecalledEvents.length = 50
+            this.chatRecalledTick++
           }
         } else if (msg.type === 'mappings_changed') {
           this.mappingsTick++

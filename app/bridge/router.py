@@ -1618,7 +1618,7 @@ class Bridge:
                 group_openid=group_openid or "", group_id=group_id, sender_openid=um["openid"] if um else "",
                 user_id=sender_id, text_summary=clamp_text(text_summary, 200),
                 extra={"mode": mode, "segments": evt.get("message"), "sender": evt.get("sender"),
-                       "message_id": evt.get("message_id")},
+                       "message_id": evt.get("message_id"), "wild_message_id": payload.get("message_id")},
             )
             if self.notice.current_scenario():
                 target = NoticeTarget(
@@ -1877,7 +1877,7 @@ class Bridge:
     async def outbound_send_group(
         self, group_id: int, segments: list[dict], auto_escape: bool = False,
         keyboard: dict | None = None, markdown: str | dict | None = None,
-        message_reference: dict | None = None,
+        message_reference: dict | None = None, meta: dict | None = None,
     ) -> dict:
         policy = self.config.section("policy")
         gm = self.mapping.resolve_group(group_id)
@@ -1910,12 +1910,12 @@ class Bridge:
         async def fallback():
             return await self.uplink.send_group_msg(real_gid, fallback_segments)
 
-        return await self._deliver_outbound(target, parts, fallback, f"群 {real_gid}", summary=summary, keyboard=keyboard, markdown=markdown, display_segments=display_segments, message_reference=message_reference)
+        return await self._deliver_outbound(target, parts, fallback, f"群 {real_gid}", summary=summary, keyboard=keyboard, markdown=markdown, display_segments=display_segments, message_reference=message_reference, meta=meta)
 
     async def outbound_send_private(
         self, user_id: int, segments: list[dict], auto_escape: bool = False,
         keyboard: dict | None = None, markdown: str | dict | None = None,
-        message_reference: dict | None = None,
+        message_reference: dict | None = None, meta: dict | None = None,
     ) -> dict:
         um = self.mapping.resolve_user(user_id)
         if not um or um.get("status") != "confirmed" or not um.get("qq_id"):
@@ -1944,13 +1944,13 @@ class Bridge:
         async def fallback():
             return await self.uplink.send_private_msg(qq, fallback_segments)
 
-        return await self._deliver_outbound(target, parts, fallback, f"QQ {qq}", summary=summary, keyboard=keyboard, markdown=markdown, display_segments=display_segments, message_reference=message_reference)
+        return await self._deliver_outbound(target, parts, fallback, f"QQ {qq}", summary=summary, keyboard=keyboard, markdown=markdown, display_segments=display_segments, message_reference=message_reference, meta=meta)
 
     async def _deliver_outbound(
         self, target: NoticeTarget, parts: list[dict], fallback_fn, label: str, summary: str = "",
         keyboard: dict | None = None, markdown: str | dict | None = None,
         display_segments: list[dict] | None = None,
-        message_reference: dict | None = None,
+        message_reference: dict | None = None, meta: dict | None = None,
     ) -> dict:
         policy = self.config.section("policy")
         errors: list[str] = []
@@ -1958,6 +1958,7 @@ class Bridge:
         if display_segments is None:
             display_segments = self._parts_to_display_segments(parts)
         bot_sender = build_sender(user_id=self.get_self_id(), nickname=self.bot_nickname(), role="member")
+        extra_meta = dict(meta or {})
         if self.gateway.connected:
             ok, mode_used, err, off_msg_id, partial = await self._send_official_parts_ex(
                 target, parts, None, None, keyboard=keyboard, markdown=markdown, message_reference=message_reference
@@ -1973,7 +1974,7 @@ class Bridge:
                     onebot_message_id=mid, group_openid=target.group_openid or "", group_id=target.real_group_id,
                     sender_openid=target.user_openid or "", user_id=target.real_user_id,
                     text_summary=clamp_text(summary_text, 200),
-                    extra={"mode": mode_used, "label": label, "segments": display_segments, "sender": bot_sender},
+                    extra={**extra_meta, "mode": mode_used, "label": label, "segments": display_segments, "sender": bot_sender},
                 )
                 emit("send", f"下游代发成功（官方/{mode_used}）→ {label}：{clamp_text(summary_text, 80)}", "INFO", mode=mode_used)
                 return {"ok": True, "mode": mode_used, "message_id": mid, "retcode": 0, "message": ""}
@@ -1989,7 +1990,7 @@ class Bridge:
                     group_openid=target.group_openid or "", group_id=target.real_group_id,
                     sender_openid=target.user_openid or "", user_id=target.real_user_id,
                     text_summary=clamp_text(summary_text, 200),
-                    extra={"label": label, "partial": True, "retcode": retcode, "segments": display_segments, "sender": bot_sender, "mode": "none"},
+                    extra={**extra_meta, "label": label, "partial": True, "retcode": retcode, "segments": display_segments, "sender": bot_sender, "mode": "none"},
                 )
                 return {"ok": False, "retcode": retcode or 1404, "message": msg, "mode": "none"}
         else:
@@ -2009,7 +2010,8 @@ class Bridge:
                         group_openid=target.group_openid or "", group_id=target.real_group_id,
                         sender_openid=target.user_openid or "", user_id=target.real_user_id,
                         text_summary=clamp_text(summary_text, 200),
-                        extra={"mode": "fallback", "label": label, "segments": display_segments, "sender": bot_sender},
+                        extra={**extra_meta, "mode": "fallback", "label": label, "segments": display_segments, "sender": bot_sender,
+                               "wild_message_id": (data.get("message_id") if isinstance(data, dict) else None)},
                     )
                     emit("send", f"官方代发失败，已回退野机发送（fallback）→ {label}", "WARNING", mode="fallback")
                     return {"ok": True, "mode": "fallback", "message_id": mid, "retcode": 0, "message": ""}
@@ -2029,7 +2031,7 @@ class Bridge:
             group_openid=target.group_openid or "", group_id=target.real_group_id,
             sender_openid=target.user_openid or "", user_id=target.real_user_id,
             text_summary=clamp_text(summary_text, 200),
-            extra={"label": label, "retcode": retcode, "segments": display_segments, "sender": bot_sender, "mode": "none", "error": detail[:200]},
+            extra={**extra_meta, "label": label, "retcode": retcode, "segments": display_segments, "sender": bot_sender, "mode": "none", "error": detail[:200]},
         )
         return {"ok": False, "retcode": retcode, "message": message, "mode": "none"}
 

@@ -131,6 +131,47 @@
         <pre v-if="injectForm.result" class="code-block" style="margin-top: 12px">{{ prettyJson(injectForm.result) }}</pre>
       </div>
     </div>
+
+      <!-- 官方 API 工具箱：全部已适配接口 -->
+      <div class="card" style="grid-column: 1 / -1">
+        <div class="card-title"><el-icon><Connection /></el-icon>官方 API 工具箱（全部接口）<span class="sub">共 {{ endpoints.length }} 个已适配的 QQ 官方 OpenAPI 接口，选择后填写参数直接调用</span></div>
+        <el-form label-position="top">
+          <div class="grid grid-2">
+            <el-form-item label="接口">
+              <el-select v-model="epForm.id" filterable style="width: 100%" @change="onEndpointChange">
+                <el-option-group v-for="g in endpointGroups" :key="g.group" :label="g.group">
+                  <el-option v-for="e in g.items" :key="e.id" :label="`${e.method} ${e.name} — ${e.path}`" :value="e.id" />
+                </el-option-group>
+              </el-select>
+              <div class="form-tip" v-if="currentEndpoint"><span class="mono">{{ currentEndpoint.method }} {{ currentEndpoint.path }}</span> · {{ currentEndpoint.name }}</div>
+            </el-form-item>
+            <el-form-item label="快速填充">
+              <div class="toolbar">
+                <el-select v-model="epForm.quickGroup" filterable placeholder="选择已绑定的群 → 填 group_openid" clearable style="width: 230px" @change="fillGroupOpenid">
+                  <el-option v-for="g in allGroups" :key="g.group_openid" :label="`${g.group_name || '未命名'}（${g.group_id || g.virtual_id}）`" :value="g.group_openid" />
+                </el-select>
+                <el-select v-model="epForm.quickUser" filterable placeholder="选择已确认用户 → 填 user_openid" clearable style="width: 230px" @change="fillUserOpenid">
+                  <el-option v-for="u in confirmedUsers" :key="u.openid" :label="`${u.nickname || u.openid}（${u.qq_id} · ${u.openid_type}）`" :value="u.openid" />
+                </el-select>
+                <el-button size="small" @click="resetEndpointValues">清空参数</el-button>
+              </div>
+              <div class="form-tip">group_openid 只支持官方 openid；群聊/单聊上传接口不互通；部分接口需要机器人是群管理员或已加入白名单（失败时下方会显示官方错误码的中文解释）。</div>
+            </el-form-item>
+          </div>
+          <div v-if="currentEndpoint && currentEndpoint.params.length" class="grid grid-2">
+            <el-form-item v-for="p in currentEndpoint.params" :key="p.name" :label="`${p.name}${p.required ? ' *' : ''}（${p.in === 'body' ? '请求体' : p.in === 'query' ? '查询参数' : p.in === 'path' ? '路径参数' : '请求体'}·${p.type}）`">
+              <el-input v-if="p.type === 'json'" v-model="epForm.values[p.name]" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" class="mono-input" :placeholder="p.desc || 'JSON'" />
+              <el-input v-else v-model="epForm.values[p.name]" :placeholder="p.desc || ''" clearable />
+            </el-form-item>
+          </div>
+          <div v-else-if="currentEndpoint" class="form-tip" style="margin-bottom: 8px">该接口不需要参数。</div>
+          <div class="toolbar">
+            <el-button type="primary" :loading="epForm.loading" @click="callEndpoint"><el-icon><Promotion /></el-icon>&nbsp;调用接口</el-button>
+            <span class="small muted">POST/PUT/PATCH 的「请求体」参数会自动合并成 JSON 请求体；带「请求体·json」的参数直接把 JSON 对象合并进请求体。</span>
+          </div>
+        </el-form>
+        <pre v-if="epForm.result" class="code-block" style="margin-top: 12px">{{ prettyJson(epForm.result) }}</pre>
+      </div>
   </div>
 </template>
 
@@ -157,6 +198,92 @@ const sendForm = reactive({ isGroup: true, groupId: null as any, userId: '', tex
 const offForm = reactive({ kind: 'group_info', openid: '', loading: false, result: null as any })
 const upForm = reactive({ action: 'get_login_info', groupId: '', userId: '', messageId: '', loading: false, result: null as any })
 const injectForm = reactive({ source: 'onebot', eventType: 'GROUP_AT_MESSAGE_CREATE', payload: '', loading: false, result: null as any })
+
+// ---------------- 官方 API 工具箱 ----------------
+const endpoints = ref<any[]>([])
+const confirmedUsers = ref<any[]>([])
+const epForm = reactive({ id: '', quickGroup: '', quickUser: '', values: {} as Record<string, string>, loading: false, result: null as any })
+const endpointGroups = computed(() => {
+  const map: Record<string, any[]> = {}
+  for (const e of endpoints.value) {
+    if (!map[e.group]) map[e.group] = []
+    map[e.group].push(e)
+  }
+  return Object.keys(map).map((group) => ({ group, items: map[group] }))
+})
+const currentEndpoint = computed(() => endpoints.value.find((e) => e.id === epForm.id) || null)
+
+async function loadEndpoints() {
+  try {
+    const r = await api('/official/endpoints')
+    endpoints.value = r.items || []
+    if (!epForm.id && endpoints.value.length) {
+      epForm.id = endpoints.value[0].id
+      onEndpointChange()
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const u = await api('/users', { query: { page: 1, page_size: 200, status: 'confirmed' } })
+    confirmedUsers.value = (u.items || []).filter((x: any) => x.openid)
+  } catch {
+    // ignore
+  }
+}
+
+function onEndpointChange() {
+  epForm.values = {}
+  epForm.result = null
+  const e = currentEndpoint.value
+  if (!e) return
+  // 预填上次使用过的值（localStorage），方便反复调用同一接口
+  try {
+    const saved = JSON.parse(localStorage.getItem('qqb-ep-' + e.id) || '{}')
+    epForm.values = { ...saved }
+  } catch {
+    epForm.values = {}
+  }
+}
+
+function resetEndpointValues() {
+  epForm.values = {}
+  epForm.result = null
+}
+
+function fillGroupOpenid(openid: string) {
+  if (!openid) return
+  epForm.values['group_openid'] = openid
+  epForm.values['group_id'] = openid
+}
+
+function fillUserOpenid(openid: string) {
+  if (!openid) return
+  epForm.values['user_openid'] = openid
+  epForm.values['user_id'] = openid
+  epForm.values['member_openid'] = openid
+}
+
+async function callEndpoint() {
+  const e = currentEndpoint.value
+  if (!e) {
+    ElMessage.warning('请选择接口')
+    return
+  }
+  epForm.loading = true
+  epForm.result = null
+  try {
+    try { localStorage.setItem('qqb-ep-' + e.id, JSON.stringify(epForm.values)) } catch { /* ignore */ }
+    const r = await api('/official/call', { method: 'POST', body: { endpoint_id: e.id, values: epForm.values } })
+    epForm.result = r
+    if (r.ok) ElMessage.success(`调用成功（HTTP ${r.http_status}）`)
+    else ElMessage.warning(r.error || '调用失败')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '调用失败')
+  } finally {
+    epForm.loading = false
+  }
+}
 
 async function loadGroups() {
   try {
@@ -360,6 +487,7 @@ onMounted(async () => {
   await configStore.reload()
   devEnabled.value = !!configStore.config?.dev?.enable_fake_event_injection
   await loadGroups()
+  loadEndpoints()
 })
 </script>
 

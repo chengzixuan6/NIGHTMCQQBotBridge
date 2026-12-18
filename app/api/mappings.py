@@ -294,3 +294,68 @@ async def scan_mappings(body: dict = Body(default={}), sid: str = Depends(requir
         "groups": match.get("groups", []),
         "users": match.get("users", []),
     }
+
+
+# ------------------------------------------------------------------ 一键自动配对所有人
+@router.post("/mappings/auto_match")
+async def auto_match_all(body: dict = Body(default={}), sid: str = Depends(require_auth)):
+    """一键自动配对：拉取野机目录 → 按阈值自动配对（群 + 用户都自动确认）→ 把仍处于候选状态的也一并确认。
+
+    注意：阈值由 matching.group_threshold / user_threshold 决定；低于阈值 0.7 倍的不会被提议。
+    对好友不使用备注名（remark）参与评分。
+    """
+    rt = get_runtime()
+    bridge = rt.bridge
+    mapping = bridge.mapping
+    pull = bool((body or {}).get("pull", True))
+    pull_summary = None
+    pull_error = ""
+    if pull:
+        if bridge.uplink.is_connected:
+            try:
+                pull_summary = await bridge.uplink.pull_directory()
+            except Exception as exc:
+                pull_error = f"{type(exc).__name__}: {exc}"
+        else:
+            pull_error = "OneBot 上联未连接，跳过拉取（仅使用本地已有的野机目录）"
+    async with bridge._scan_lock:
+        scan_res = await bridge.matcher.scan(auto_confirm_group=True, auto_confirm_user=True)
+    confirmed_g = 0
+    confirmed_u = 0
+    failed = 0
+    for c in mapping.list_candidates("group"):
+        try:
+            if mapping.confirm_candidate("group", c["id"]):
+                confirmed_g += 1
+            else:
+                failed += 1
+        except Exception:
+            failed += 1
+    for c in mapping.list_candidates("user"):
+        try:
+            if mapping.confirm_candidate("user", c["id"]):
+                confirmed_u += 1
+            else:
+                failed += 1
+        except Exception:
+            failed += 1
+    try:
+        rt.ws_hub.emit_from_thread({"type": "mappings_changed"})
+    except Exception:
+        pass
+    emit(
+        "mapping",
+        f"一键自动配对完成：自动确认群 {scan_res.get('groups_proposed', 0) + confirmed_g} 个、用户 {scan_res.get('users_proposed', 0) + confirmed_u} 个"
+        + (f"（{failed} 个冲突/失败）" if failed else ""),
+        "INFO",
+    )
+    return {
+        "ok": True,
+        "pull": pull_summary,
+        "pull_error": pull_error,
+        "groups_proposed": scan_res.get("groups_proposed", 0),
+        "users_proposed": scan_res.get("users_proposed", 0),
+        "groups_confirmed": confirmed_g,
+        "users_confirmed": confirmed_u,
+        "failed": failed,
+    }

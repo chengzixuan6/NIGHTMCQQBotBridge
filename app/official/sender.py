@@ -249,8 +249,118 @@ class OfficialSender:
     async def get_user_info(self, user_openid: str) -> tuple[bool, dict, str]:
         return await self._get(f"/v2/users/{user_openid}/info")
 
-    async def get_group_announces(self, group_openid: str) -> tuple[bool, dict, str]:
-        return await self._get(f"/v2/groups/{group_openid}/announces")
+    async def get_group_announces(self, group_openid: str, cursor: str | None = None, limit: int | None = None) -> tuple[bool, dict, str]:
+        params: dict[str, Any] = {}
+        if cursor:
+            params["cursor"] = cursor
+        if limit:
+            params["limit"] = int(limit)
+        return await self._get(f"/v2/groups/{group_openid}/announces", params=params or None)
 
-    async def get_group_members(self, group_openid: str, limit: int = 50, start_index: int = 0) -> tuple[bool, dict, str]:
-        return await self._get(f"/v2/groups/{group_openid}/members", params={"limit": limit, "start_index": start_index})
+    async def get_group_members(self, group_openid: str, cursor: str = "") -> tuple[bool, dict, str]:
+        return await self._get(f"/v2/groups/{group_openid}/members", params={"cursor": cursor} if cursor else None)
+
+    async def get_group_member(self, group_openid: str, member_openid: str) -> tuple[bool, dict, str]:
+        return await self._get(f"/v2/groups/{group_openid}/members/{member_openid}")
+
+    # ---- 撤回消息 ----
+    async def _delete(self, path: str) -> SendResult:
+        http_status, body, err = await self.request("DELETE", path)
+        if err:
+            code = 0
+            try:
+                code = int(body.get("code") or http_status or 0)
+            except (TypeError, ValueError):
+                code = http_status
+            return SendResult(False, code=code, message=err, mode="recall")
+        return SendResult(True, code=0, message="", mode="recall")
+
+    async def recall_group_message(self, group_openid: str, message_id: str) -> SendResult:
+        return await self._delete(f"/v2/groups/{group_openid}/messages/{message_id}")
+
+    async def recall_c2c_message(self, user_openid: str, message_id: str) -> SendResult:
+        return await self._delete(f"/v2/users/{user_openid}/messages/{message_id}")
+
+    # ---- 群成员 / 批量移除 ----
+    async def batch_remove_members(self, group_openid: str, member_openids: list[str]) -> SendResult:
+        _s, body, err = await self.request("POST", f"/v2/groups/{group_openid}/batch_remove_members", json_body={"member_openids": list(member_openids)})
+        if err:
+            return SendResult(False, code=_err_code(body, _s), message=err, mode="group")
+        return SendResult(True, message="", mode="group", data=body)
+
+    # ---- 入群申请 ----
+    async def get_join_requests(self, group_openid: str, cursor: str = "", limit: int = 20) -> tuple[bool, dict, str]:
+        params: dict[str, Any] = {"limit": int(limit)}
+        if cursor:
+            params["cursor"] = cursor
+        return await self._get(f"/v2/groups/{group_openid}/join_request_list", params=params)
+
+    async def approve_join_request(self, group_openid: str, member_openid: str, op: str, join_request_id: str | None = None,
+                                   reject_reason: str | None = None, add_to_member_blacklist: bool = False) -> SendResult:
+        payload: dict[str, Any] = {"op": op}
+        if join_request_id:
+            payload["join_request_id"] = join_request_id
+        if op == "decline":
+            if reject_reason:
+                payload["reject_reason"] = reject_reason
+            if add_to_member_blacklist:
+                payload["add_to_member_blacklist"] = True
+        _s, body, err = await self.request("POST", f"/v2/groups/{group_openid}/approval_join_request/{member_openid}", json_body=payload)
+        if err:
+            return SendResult(False, code=_err_code(body, _s), message=err, mode="group")
+        return SendResult(True, message="", mode="group", data=body)
+
+    # ---- 群黑名单 ----
+    async def get_member_blacklist(self, group_openid: str, cursor: str = "", limit: int | None = None) -> tuple[bool, dict, str]:
+        params: dict[str, Any] = {}
+        if cursor:
+            params["cursor"] = cursor
+        if limit:
+            params["limit"] = int(limit)
+        return await self._get(f"/v2/groups/{group_openid}/member_blacklist", params=params or None)
+
+    async def member_blacklist_op(self, group_openid: str, op: str, member_openids: list[str]) -> SendResult:
+        _s, body, err = await self.request("POST", f"/v2/groups/{group_openid}/member_blacklist", json_body={"op": op, "member_openids": list(member_openids)})
+        if err:
+            return SendResult(False, code=_err_code(body, _s), message=err, mode="group")
+        return SendResult(True, message="", mode="group", data=body)
+
+    # ---- 群禁言 ----
+    async def get_mute_state(self, group_openid: str) -> tuple[bool, dict, str]:
+        return await self._get(f"/v2/groups/{group_openid}/restrict_chat_setting")
+
+    async def set_restrict_chat_setting(self, group_openid: str, members: list[dict], global_rule: dict | None = None) -> SendResult:
+        payload: dict[str, Any] = {"members": list(members)}
+        if global_rule is not None:
+            payload["global_rule"] = global_rule
+        _s, body, err = await self.request("POST", f"/v2/groups/{group_openid}/restrict_chat_setting", json_body=payload)
+        if err:
+            return SendResult(False, code=_err_code(body, _s), message=err, mode="group")
+        return SendResult(True, message="", mode="group", data=body)
+
+    # ---- 分享链接 ----
+    async def generate_url_link(self, callback_data: str | None = None) -> tuple[bool, dict, str]:
+        payload: dict[str, Any] = {}
+        if callback_data:
+            payload["callback_data"] = str(callback_data)[:32]
+        _s, body, err = await self.request("POST", "/v2/generate_url_link", json_body=payload)
+        if err:
+            return False, body, err
+        return True, body, ""
+
+    # ---- 自定义菜单 / 指令面板 ----
+    async def get_menu(self) -> tuple[bool, dict, str]:
+        return await self._get("/v2/menu")
+
+    async def put_menu(self, payload: dict) -> SendResult:
+        _s, body, err = await self.request("PUT", "/v2/menu", json_body=payload)
+        if err:
+            return SendResult(False, code=_err_code(body, _s), message=err, mode="group")
+        return SendResult(True, message="", mode="group", data=body)
+
+
+def _err_code(body: dict, http_status: int = 0) -> int:
+    try:
+        return int((body or {}).get("code") or http_status or 0)
+    except (TypeError, ValueError):
+        return int(http_status or 0)

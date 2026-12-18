@@ -18,10 +18,10 @@
           v-for="c in filteredConvs"
           :key="c.key"
           class="conv-item"
-          :class="{ active: active && active.key === c.key }"
+          :class="{ active: active && active.key === c.key, pinned: c.pinned }"
           @click="selectConv(c)"
         >
-          <div class="conv-avatar" :style="{ background: avatarColor(c) }">{{ avatarText(c) }}</div>
+          <UserAvatar :src="c.avatar_url" :text="c.title" :size="38" />
           <div class="conv-main">
             <div class="conv-top">
               <span class="conv-title ellipsis">{{ c.title }}</span>
@@ -34,6 +34,11 @@
               </span>
             </div>
           </div>
+          <el-tooltip :content="c.pinned ? '取消置顶' : '置顶'" placement="right">
+            <el-button class="pin-btn" :class="{ on: c.pinned }" text size="small" @click.stop="togglePin(c)">
+              <el-icon :size="14"><StarFilled v-if="c.pinned" /><Star v-else /></el-icon>
+            </el-button>
+          </el-tooltip>
           <span v-if="unread[c.key]" class="unread-badge">{{ unread[c.key] > 99 ? '99+' : unread[c.key] }}</span>
         </div>
       </div>
@@ -48,7 +53,7 @@
     <section class="chat-panel card">
       <template v-if="active">
         <div class="chat-header">
-          <div class="chat-avatar" :style="{ background: avatarColor(active) }">{{ avatarText(active) }}</div>
+          <UserAvatar :src="active.avatar_url" :text="active.title" :size="38" />
           <div class="chat-title-wrap">
             <div class="chat-title">
               <span class="ellipsis">{{ active.title }}</span>
@@ -71,9 +76,13 @@
           <div class="chat-header-actions">
             <span class="pill hide-sm" :title="'官方机器人' + (officialOnline ? '在线' : '离线')"><span class="dot" :class="officialOnline ? 'ok' : 'bad'"></span>官方</span>
             <span class="pill hide-sm" :title="'野机' + (onebotOnline ? '在线' : '离线')"><span class="dot" :class="onebotOnline ? 'ok' : 'bad'"></span>野机</span>
-            <el-button size="small" @click="openDrawer(active.type === 'group' ? 'info' : 'contact')"><el-icon><InfoFilled /></el-icon>&nbsp;{{ active.type === 'group' ? '群详情' : '联系人' }}</el-button>
-            <el-button v-if="active.type === 'group'" size="small" @click="openDrawer('members')"><el-icon><User /></el-icon>&nbsp;成员{{ detail?.members?.length ? '（' + detail.members.length + '）' : '' }}</el-button>
-            <el-tooltip content="刷新官方群资料 / 野机成员 / 公告">
+            <el-tooltip content="搜索聊天记录">
+              <el-button size="small" :type="searchOpen ? 'primary' : ''" :plain="searchOpen" @click="toggleSearch"><el-icon><Search /></el-icon></el-button>
+            </el-tooltip>
+            <el-button size="small" :type="sideOpen ? 'primary' : ''" :plain="sideOpen" @click="sideOpen = !sideOpen">
+              <el-icon><component :is="sideOpen ? 'DArrowRight' : 'DArrowLeft'" /></el-icon>&nbsp;{{ active.type === 'group' ? '群信息' : '联系人' }}
+            </el-button>
+            <el-tooltip content="刷新群资料 / 野机成员 / 公告">
               <el-button size="small" :loading="refreshing" @click="refreshConv"><el-icon><Refresh /></el-icon></el-button>
             </el-tooltip>
             <el-dropdown trigger="click" @command="onHeaderCommand">
@@ -82,12 +91,18 @@
                 <el-dropdown-menu>
                   <el-dropdown-item command="copy_id"><el-icon><CopyDocument /></el-icon>复制{{ active.type === 'group' ? '群号' : 'QQ 号' }}</el-dropdown-item>
                   <el-dropdown-item command="copy_openid"><el-icon><CopyDocument /></el-icon>复制 openid</el-dropdown-item>
-                  <el-dropdown-item command="mapping" divided><el-icon><Collection /></el-icon>去映射管理</el-dropdown-item>
+                  <el-dropdown-item command="export"><el-icon><Download /></el-icon>导出聊天记录（txt）</el-dropdown-item>
                   <el-dropdown-item command="reload"><el-icon><Refresh /></el-icon>重新加载历史消息</el-dropdown-item>
+                  <el-dropdown-item command="mapping" divided><el-icon><Collection /></el-icon>去映射管理</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
           </div>
+        </div>
+
+        <div v-if="searchOpen" class="chat-search-bar">
+          <el-input v-model="searchQ" size="small" clearable placeholder="搜索本会话的聊天记录（关键字，防抖自动搜索）" :prefix-icon="Search" />
+          <span v-if="searchQ" class="small muted">找到 {{ messages.length }} 条{{ hasMore ? '（还有更早的，可继续加载）' : '' }}</span>
         </div>
 
         <div ref="msgListRef" class="msg-list" @scroll="onMsgScroll">
@@ -110,38 +125,47 @@
                 <span v-if="m.error" class="err-text">（{{ shortText(m.error, 70) }}）</span>
               </span>
             </div>
+
             <!-- 出站（机器人 / 管理员） -->
             <div v-else-if="m.direction === 'outbound'" class="msg-row out">
               <div class="msg-bubble-wrap">
                 <div class="msg-meta">
                   <el-tag size="small" effect="light" :type="modeTagType(m)">{{ modeLabel(m) }}</el-tag>
                   <el-tag v-if="m.status === 'failed'" size="small" type="danger" effect="light">发送失败</el-tag>
+                  <el-tag v-if="m.recalled" size="small" type="info" effect="plain">已撤回</el-tag>
                   <span class="small muted">{{ m.source === 'onebot' ? '经野机' : '官方机器人' }}</span>
                 </div>
-                <div class="msg-bubble out" :class="{ failed: m.status === 'failed' }">
-                  <template v-for="(seg, i) in segsOf(m)" :key="i">
-                    <span v-if="seg.type === 'text'" class="seg-text">{{ seg.data?.text }}</span>
-                    <span v-else-if="seg.type === 'at'" class="seg-at">@{{ atName(seg.data?.qq) }}</span>
-                    <span v-else-if="seg.type === 'image'" class="seg-image">
-                      <el-image v-if="imgSrc(seg)" :src="imgSrc(seg)" :preview-src-list="[imgSrc(seg)]" fit="cover" class="bubble-img" preview-teleported />
-                      <span v-else class="seg-other">[图片]</span>
-                    </span>
-                    <span v-else-if="seg.type === 'face'" class="seg-other">[表情]</span>
-                    <a v-else-if="seg.data?.url" class="seg-link" :href="seg.data.url" target="_blank" rel="noreferrer">[{{ segLabel(seg.type) }}] {{ shortText(seg.data.url, 40) }}</a>
-                    <span v-else class="seg-other">[{{ segLabel(seg.type) }}]</span>
+                <div class="msg-bubble out" :class="{ failed: m.status === 'failed', recalled: m.recalled }">
+                  <div v-if="m.reply_to && (m.reply_to.label || m.reply_to.msg_id)" class="reply-line">
+                    <el-icon><ChatLineSquare /></el-icon><span class="ellipsis">回复 {{ m.reply_to.label || ('消息 ' + shortText(m.reply_to.msg_id, 14)) }}</span>
+                  </div>
+                  <template v-if="!m.recalled">
+                    <template v-for="(seg, i) in segsOf(m)" :key="i">
+                      <span v-if="seg.type === 'text'" class="seg-text">{{ seg.data?.text }}</span>
+                      <span v-else-if="seg.type === 'at'" class="seg-at">@{{ atName(seg.data?.qq) }}</span>
+                      <span v-else-if="seg.type === 'image'" class="seg-image">
+                        <el-image v-if="imgSrc(seg)" :src="imgSrc(seg)" :preview-src-list="[imgSrc(seg)]" fit="cover" class="bubble-img" preview-teleported />
+                        <span v-else class="seg-other">[图片]</span>
+                      </span>
+                      <span v-else-if="seg.type === 'face'" class="seg-other">[表情]</span>
+                      <a v-else-if="seg.data?.url" class="seg-link" :href="seg.data.url" target="_blank" rel="noreferrer">[{{ segLabel(seg.type) }}] {{ shortText(seg.data.url, 40) }}</a>
+                      <span v-else class="seg-other">[{{ segLabel(seg.type) }}]</span>
+                    </template>
                   </template>
+                  <span v-else class="recalled-text">该消息已撤回</span>
                 </div>
                 <div class="msg-time small muted">
                   {{ fmtClock(m.ts) }} · <span class="mono">#{{ m.id }}</span>
                   <span v-if="m.error" class="err-text" :title="m.error"> · {{ shortText(m.error, 70) }}</span>
+                  <el-button v-if="canRecall(m)" text size="small" class="danger-link" @click="recallMsg(m)">撤回</el-button>
                 </div>
               </div>
-              <div class="msg-avatar bot" :style="{ background: avatarColor({ id: 1, title: 'bot' }) }">机</div>
+              <UserAvatar :src="botAvatar" :text="'机'" :size="34" round />
             </div>
 
             <!-- 入站（群成员 / 好友） -->
             <div v-else class="msg-row in">
-              <div class="msg-avatar" :style="{ background: avatarColor({ id: m.sender?.user_id || m.user_id || 0 }) }">{{ senderInitial(m) }}</div>
+              <UserAvatar :src="userAvatar(m.sender?.user_id || m.user_id)" :text="senderInitial(m)" :size="34" round />
               <div class="msg-bubble-wrap">
                 <div class="msg-meta">
                   <span class="msg-sender">{{ m.sender?.card || m.sender?.nickname || ('用户 ' + (m.sender?.user_id || m.user_id || '?')) }}</span>
@@ -149,24 +173,29 @@
                   <el-tag v-if="m.sender?.role === 'owner'" size="small" type="danger" effect="light">群主</el-tag>
                   <el-tag v-else-if="m.sender?.role === 'admin'" size="small" type="warning" effect="light">管理员</el-tag>
                   <el-tag size="small" effect="plain" type="info">{{ m.source === 'official' ? '官方' : '野机' }}</el-tag>
+                  <el-tag v-if="m.recalled" size="small" type="info" effect="plain">已撤回</el-tag>
                 </div>
-                <div class="msg-bubble in">
-                  <template v-for="(seg, i) in segsOf(m)" :key="i">
-                    <span v-if="seg.type === 'text'" class="seg-text">{{ seg.data?.text }}</span>
-                    <span v-else-if="seg.type === 'at'" class="seg-at">@{{ atName(seg.data?.qq) }}</span>
-                    <span v-else-if="seg.type === 'image'" class="seg-image">
-                      <el-image v-if="imgSrc(seg)" :src="imgSrc(seg)" :preview-src-list="[imgSrc(seg)]" fit="cover" class="bubble-img" preview-teleported />
-                      <span v-else class="seg-other">[图片]</span>
-                    </span>
-                    <span v-else-if="seg.type === 'face'" class="seg-other">[表情]</span>
-                    <a v-else-if="seg.data?.url" class="seg-link" :href="seg.data.url" target="_blank" rel="noreferrer">[{{ segLabel(seg.type) }}] {{ shortText(seg.data.url, 40) }}</a>
-                    <span v-else class="seg-other">[{{ segLabel(seg.type) }}]</span>
+                <div class="msg-bubble in" :class="{ recalled: m.recalled }">
+                  <template v-if="!m.recalled">
+                    <template v-for="(seg, i) in segsOf(m)" :key="i">
+                      <span v-if="seg.type === 'text'" class="seg-text">{{ seg.data?.text }}</span>
+                      <span v-else-if="seg.type === 'at'" class="seg-at">@{{ atName(seg.data?.qq) }}</span>
+                      <span v-else-if="seg.type === 'image'" class="seg-image">
+                        <el-image v-if="imgSrc(seg)" :src="imgSrc(seg)" :preview-src-list="[imgSrc(seg)]" fit="cover" class="bubble-img" preview-teleported />
+                        <span v-else class="seg-other">[图片]</span>
+                      </span>
+                      <span v-else-if="seg.type === 'face'" class="seg-other">[表情]</span>
+                      <a v-else-if="seg.data?.url" class="seg-link" :href="seg.data.url" target="_blank" rel="noreferrer">[{{ segLabel(seg.type) }}] {{ shortText(seg.data.url, 40) }}</a>
+                      <span v-else class="seg-other">[{{ segLabel(seg.type) }}]</span>
+                    </template>
                   </template>
+                  <span v-else class="recalled-text">该消息已撤回</span>
                 </div>
                 <div class="msg-time small muted">
                   {{ fmtClock(m.ts) }}
-                  <el-button text size="small" @click="quoteText(m)">引用</el-button>
                   <el-button v-if="m.official_msg_id" text size="small" @click="setReply(m)">回复</el-button>
+                  <el-button text size="small" @click="quoteText(m)">引用</el-button>
+                  <el-button v-if="canRecall(m)" text size="small" class="danger-link" @click="recallMsg(m)">撤回</el-button>
                   <el-button text size="small" v-if="m.sender?.user_id" @click="copy(String(m.sender.user_id))">复制 QQ</el-button>
                 </div>
               </div>
@@ -177,7 +206,7 @@
 
         <!-- ======================= 输入区 ======================= -->
         <div class="composer">
-          <div v-if="atList.length || pendingImages.length || quoted" class="chip-row">
+          <div v-if="atList.length || pendingImages.length || quoted || replyTarget" class="chip-row">
             <el-tag v-if="replyTarget" type="primary" effect="light" closable @close="replyTarget = null">回复 {{ replyTarget.label }}</el-tag>
             <el-tag v-if="quoted" type="info" effect="light" closable @close="quoted = null">引用：{{ shortText(quoted, 24) }}</el-tag>
             <el-tag v-for="(a, i) in atList" :key="'at' + a" type="primary" effect="light" closable @close="atList.splice(i, 1)">@{{ atName(a) }}</el-tag>
@@ -208,12 +237,11 @@
                 </div>
                 <el-input v-model="memberSearch" size="small" placeholder="搜索昵称 / 名片 / QQ" clearable style="margin-bottom: 6px" />
                 <div class="member-pick-list">
-                  <div v-if="!filteredMembers.length" class="empty-tip small" style="padding: 12px">暂无成员数据。先点右上角「成员 → 刷新」，或等野机目录拉取完成。</div>
+                  <div v-if="!filteredMembers.length" class="empty-tip small" style="padding: 12px">暂无成员数据。先点右侧「群信息 → 成员 → 刷新」，或等野机目录拉取完成。</div>
                   <div v-for="m in filteredMembers" :key="m.user_id" class="member-pick" @click="addMention(String(m.user_id))">
+                    <UserAvatar :src="m.avatar_url" :text="m.card || m.nickname || '?'" :size="22" round />
                     <span class="pick-name ellipsis">{{ m.card || m.nickname || m.user_id }}</span>
                     <span class="small muted mono">{{ m.user_id }}</span>
-                    <el-tag v-if="m.role === 'owner'" size="small" type="danger" effect="light">群主</el-tag>
-                    <el-tag v-else-if="m.role === 'admin'" size="small" type="warning" effect="light">管理</el-tag>
                   </div>
                 </div>
               </div>
@@ -275,7 +303,7 @@
             </el-popover>
 
             <div style="flex: 1"></div>
-            <span class="small muted">Enter 发送 · Shift+Enter 换行 · 支持粘贴图片</span>
+            <span class="small muted hide-sm">Enter 发送 · Shift+Enter 换行 · 支持粘贴图片</span>
           </div>
 
           <div class="composer-main">
@@ -303,170 +331,218 @@
       <div v-else class="chat-empty">
         <el-icon :size="46"><ChatLineRound /></el-icon>
         <div class="empty-title">从一个群聊或私聊开始在线对话</div>
-        <div class="small muted" style="max-width: 460px; line-height: 1.8">
+        <div class="small muted" style="max-width: 480px; line-height: 1.8">
           消息会实时接收并展示（官方 + 野机去重后的群消息与私聊）。发送默认由官方机器人代发：被动回复优先 → 主动消息 → 按配置回退野机；管理员在面板发消息不受「只读模式」限制。
-          支持文本、@成员、图片（本地上传 / 粘贴 / 链接）、Markdown 与按钮 keyboard、常用语、群详情 / 成员管理（禁言、踢人、改名片，经野机执行）、群公告。
+          支持文本、@成员、图片（上传 / 粘贴 / 链接）、Markdown 与按钮 keyboard、引用与回复、撤回、常用语；右侧常驻群信息 / 成员管理 / 群公告 / 入群申请面板（可收起）。
         </div>
       </div>
     </section>
 
-    <!-- ======================= 右：详情 / 成员 / 公告 抽屉 ======================= -->
-    <el-drawer v-model="drawer.visible" :title="drawerTitle" size="560px" destroy-on-close>
-      <el-tabs v-model="drawer.tab" v-if="active">
-        <!-- 群资料 -->
-        <el-tab-pane v-if="active.type === 'group'" label="群资料" name="info">
-          <div v-loading="drawer.loading">
-            <template v-if="detail && detail.group">
-              <div class="info-grid">
-                <div class="info-item"><span>真实群号</span><b class="mono">{{ detail.group.group_id }}</b></div>
-                <div class="info-item"><span>官方群 openid</span><b class="mono small break">{{ detail.group.group_openid }}</b></div>
-                <div class="info-item"><span>映射状态</span><b><el-tag size="small" :type="detail.group.status === 'confirmed' ? 'success' : 'info'" effect="light">{{ detail.group.status }}</el-tag></b></div>
-                <div class="info-item"><span>虚拟 ID（别名）</span><b class="mono">{{ detail.group.virtual_id }}</b></div>
-                <div class="info-item"><span>来源 / 置信度</span><b>{{ detail.group.source }} / {{ Math.round((detail.group.confidence || 0) * 100) }}%</b></div>
-                <div class="info-item"><span>累计群名</span><b>{{ detail.group.group_name || '—' }}</b></div>
-              </div>
+    <!-- ======================= 右：群信息 / 成员 / 公告 / 申请 面板（可收起） ======================= -->
+    <aside v-if="sideOpen && active" class="side-panel card">
+      <div class="side-head">
+        <span class="side-title">{{ active.type === 'group' ? '群信息' : '联系人' }}</span>
+        <el-tooltip content="收起右侧面板" placement="bottom">
+          <el-button size="small" text @click="sideOpen = false"><el-icon><DArrowRight /></el-icon></el-button>
+        </el-tooltip>
+      </div>
 
-              <div class="sub-title">官方资料（/v2/groups/{"{openid}"}/info 与 /bot_state）</div>
-              <div class="info-grid">
-                <div class="info-item"><span>官方群名</span><b>{{ detail.official?.group_name || '—' }}</b></div>
-                <div class="info-item"><span>官方成员数</span><b>{{ detail.official?.member_count ?? '—' }}</b></div>
-                <div class="info-item"><span>入群时间</span><b>{{ detail.official?.joined_at ? fmtTime(typeof detail.official.joined_at === 'number' ? detail.official.joined_at : Date.parse(detail.official.joined_at) / 1000) : '—' }}</b></div>
-                <div class="info-item"><span>机器人是否管理员</span><b>{{ detail.official?.bot_is_admin === true ? '是' : detail.official?.bot_is_admin === false ? '否' : '未知' }}</b></div>
-                <div class="info-item"><span>管理员权限</span><b class="small break">{{ detail.official?.admin_permissions ? prettyJson(detail.official.admin_permissions) : '—' }}</b></div>
-              </div>
-
-              <div class="sub-title">野机资料（OneBot get_group_info / get_group_member_list）</div>
-              <div class="info-grid">
-                <div class="info-item"><span>野机群名</span><b>{{ detail.wild?.group_name || '—' }}</b></div>
-                <div class="info-item"><span>野机成员数</span><b>{{ detail.wild?.member_count ?? '—' }}</b></div>
-                <div class="info-item"><span>群主 QQ</span><b class="mono">{{ detail.wild?.owner_id || '—' }}</b></div>
-                <div class="info-item"><span>目录更新时间</span><b>{{ detail.wild?.updated_at ? fmtTime(detail.wild.updated_at) : '—' }}</b></div>
-                <div class="info-item"><span>成员数据来源</span><b>{{ detail.members_source === 'wild' ? '野机目录' : detail.members_source === 'user_map' ? '用户映射（野机目录为空时回退）' : '无' }}</b></div>
-              </div>
-
-              <div class="drawer-actions">
-                <el-button type="primary" :loading="refreshing" @click="refreshConv"><el-icon><Refresh /></el-icon>&nbsp;刷新官方资料 + 野机成员</el-button>
-                <el-button @click="router.push('/mappings')">映射管理</el-button>
-              </div>
-            </template>
-            <div v-else class="empty-tip">暂无群资料</div>
-          </div>
-        </el-tab-pane>
-
-        <!-- 群成员 -->
-        <el-tab-pane v-if="active.type === 'group'" label="成员管理" name="members">
-          <el-alert v-if="!onebotOnline" type="warning" :closable="false" show-icon style="margin-bottom: 10px"
-            title="野机不在线：禁言 / 踢人 / 改名片等群管理动作通过野机 OneBot 接口执行，需要上联在线。仍可查看成员列表。" />
-          <div class="toolbar" style="margin-bottom: 10px">
-            <el-input v-model="memberSearch" size="small" placeholder="搜索昵称 / 名片 / QQ" clearable style="width: 200px" :prefix-icon="Search" />
-            <div style="flex: 1"></div>
-            <el-button size="small" :loading="refreshing" @click="refreshConv"><el-icon><Refresh /></el-icon>&nbsp;从野机刷新成员</el-button>
-          </div>
-          <el-table :data="filteredMembers" size="small" v-loading="drawer.loading" max-height="calc(100vh - 260px)">
-            <el-table-column label="成员" min-width="160">
-              <template #default="{ row }">
-                <div class="member-cell">
-                  <span class="mini-avatar" :style="{ background: avatarColor({ id: row.user_id }) }">{{ (row.card || row.nickname || '?').slice(0, 1) }}</span>
-                  <div class="member-names">
-                    <div class="ellipsis">{{ row.card || row.nickname || '（无昵称）' }}</div>
-                    <div class="small muted ellipsis" v-if="row.card && row.nickname && row.card !== row.nickname">{{ row.nickname }}</div>
+      <!-- 群聊 -->
+      <template v-if="active.type === 'group'">
+        <el-tabs v-model="sideTab" class="side-tabs" @tab-change="onSideTabChange">
+          <el-tab-pane label="成员" name="members">
+            <div class="side-toolbar">
+              <el-input v-model="memberSearch" size="small" placeholder="搜索成员" clearable style="flex: 1" :prefix-icon="Search" />
+              <el-button size="small" :loading="refreshing" title="从野机刷新成员" @click="refreshConv"><el-icon><Refresh /></el-icon></el-button>
+              <el-button size="small" :loading="muteLoading" title="查询禁言状态" @click="loadMuteState"><el-icon><Lock /></el-icon></el-button>
+            </div>
+            <el-alert v-if="!onebotOnline && !officialOnline" type="warning" :closable="false" show-icon style="margin-bottom: 8px"
+              title="官方机器人与野机都不在线：禁言 / 踢人 / 改名片暂不可用，仍可查看成员列表。" />
+            <div v-else-if="!onebotOnline" class="small muted" style="margin-bottom: 6px">野机不在线：禁言 / 踢人会优先走官方接口（需机器人是管理员且成员有 member_openid 映射）；改名片需要野机在线。</div>
+            <div v-if="muteState && muteState.ok" class="mute-banner">
+              <el-icon><Lock /></el-icon>
+              当前禁言中 {{ mutedMembers.length }} 人
+              <el-tag v-if="muteState.global_rule?.mode && muteState.global_rule.mode !== 'none'" size="small" type="danger" effect="light" style="margin-left: 4px">全员禁言：{{ muteState.global_rule.mode }}</el-tag>
+              <el-tag size="small" effect="plain" style="margin-left: 4px">{{ muteState.source === 'official' ? '官方接口' : '野机 get_group_shut_list' }}</el-tag>
+            </div>
+            <div v-else-if="muteState && !muteState.ok" class="small muted" style="margin-bottom: 6px">禁言状态查询失败：{{ muteState.error }}</div>
+            <div class="member-list" v-loading="detailLoading">
+              <div v-if="!filteredMembers.length" class="empty-tip">暂无成员数据。点击刷新从野机 get_group_member_list 拉取。</div>
+              <div v-for="m in filteredMembers" :key="m.user_id" class="member-row" :class="{ muted: isMuted(m) }">
+                <UserAvatar :src="m.avatar_url" :text="m.card || m.nickname || '?'" :size="32" round />
+                <div class="member-names">
+                  <div class="member-line">
+                    <span class="ellipsis m-name" :title="m.card || m.nickname">{{ m.card || m.nickname || '（无昵称）' }}</span>
+                    <el-tag v-if="m.role === 'owner'" size="small" type="danger" effect="light" class="mini-tag">群主</el-tag>
+                    <el-tag v-else-if="m.role === 'admin'" size="small" type="warning" effect="light" class="mini-tag">管理</el-tag>
+                    <el-tag v-if="isMuted(m)" size="small" type="info" effect="dark" class="mini-tag">禁言中</el-tag>
+                    <el-tag v-if="m.bound" size="small" type="success" effect="plain" class="mini-tag">已绑定</el-tag>
                   </div>
+                  <div class="small muted ellipsis">{{ m.nickname && m.card && m.card !== m.nickname ? m.nickname + ' · ' : '' }}<span class="mono">{{ m.user_id }}</span></div>
                 </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="QQ 号" width="112">
-              <template #default="{ row }"><span class="mono small">{{ row.user_id }}</span></template>
-            </el-table-column>
-            <el-table-column label="角色" width="72">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.role === 'owner' ? 'danger' : row.role === 'admin' ? 'warning' : 'info'" effect="light">{{ roleLabel(row.role) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="官方映射" width="84">
-              <template #default="{ row }">
-                <el-tag v-if="row.bound" size="small" type="success" effect="light">已绑定</el-tag>
-                <span v-else class="small muted">—</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="110" fixed="right">
-              <template #default="{ row }">
-                <el-dropdown trigger="click" @command="(cmd: string) => onMemberCommand(row, cmd)" :disabled="!onebotOnline">
-                  <el-button size="small" text type="primary" :disabled="!onebotOnline">管理<el-icon><ArrowDown /></el-icon></el-button>
+                <el-dropdown trigger="click" @command="(cmd: string) => onMemberCommand(m, cmd)" :disabled="!onebotOnline && !officialOnline">
+                  <el-button size="small" text><el-icon><MoreFilled /></el-icon></el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
                       <el-dropdown-item command="ban:600">禁言 10 分钟</el-dropdown-item>
                       <el-dropdown-item command="ban:3600">禁言 1 小时</el-dropdown-item>
                       <el-dropdown-item command="ban:86400">禁言 1 天</el-dropdown-item>
                       <el-dropdown-item command="ban:0">解除禁言</el-dropdown-item>
-                      <el-dropdown-item command="set_card" divided>设置群名片…</el-dropdown-item>
+                      <el-dropdown-item command="set_card" divided :disabled="!onebotOnline">设置群名片…</el-dropdown-item>
                       <el-dropdown-item command="copy_qq">复制 QQ 号</el-dropdown-item>
+                      <el-dropdown-item command="openid" :disabled="!m.openid">复制 openid</el-dropdown-item>
                       <el-dropdown-item command="kick" divided><span style="color: var(--bad)">移出本群…</span></el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
                 </el-dropdown>
-              </template>
-            </el-table-column>
-            <template #empty><div class="empty-tip">暂无成员数据。点击「从野机刷新成员」从野机 get_group_member_list 拉取。</div></template>
-          </el-table>
-        </el-tab-pane>
-
-        <!-- 群公告 -->
-        <el-tab-pane v-if="active.type === 'group'" label="群公告" name="announces">
-          <div class="toolbar" style="margin-bottom: 10px">
-            <el-button size="small" type="primary" :loading="annLoading" @click="loadAnnounces"><el-icon><Refresh /></el-icon>&nbsp;获取群公告 / 入群须知</el-button>
-            <span class="small muted">来自官方 /v2/groups/{"{openid}"}/announces</span>
-          </div>
-          <el-alert v-if="annError" type="warning" :closable="false" show-icon :title="annError" style="margin-bottom: 10px" />
-          <div v-if="annLoaded && !annError">
-            <div v-if="!annItems.length" class="empty-tip">该群暂无公告 / 入群须知（或机器人无权限读取）</div>
-            <div v-for="(a, i) in annItems" :key="i" class="ann-card">
-              <pre class="code-block" style="max-height: 200px">{{ prettyJson(a) }}</pre>
+              </div>
             </div>
-          </div>
-          <div v-else-if="!annLoaded" class="empty-tip">点击上方按钮获取群公告</div>
-        </el-tab-pane>
+          </el-tab-pane>
 
-        <!-- 联系人 -->
-        <el-tab-pane v-if="active.type === 'private'" label="联系人资料" name="contact">
-          <div v-loading="drawer.loading">
-            <template v-if="pdetail">
-              <div class="info-grid">
-                <div class="info-item"><span>QQ 号</span><b class="mono">{{ pdetail.qq_id }}</b></div>
-                <div class="info-item"><span>好友关系</span><b>{{ pdetail.friend ? (pdetail.friend.remark ? '好友（备注：' + pdetail.friend.remark + '）' : '好友') : '未在野机好友列表中' }}</b></div>
-                <div class="info-item"><span>有 user_openid 映射</span><b>{{ pdetail.has_user_openid ? '是（官方单聊可用）' : '否（仅 member_openid，官方单聊可能失败）' }}</b></div>
-              </div>
-              <div class="sub-title">openid 映射（{{ pdetail.users.length }}）</div>
-              <div v-for="u in pdetail.users" :key="u.openid" class="map-card">
-                <div class="map-head">
-                  <el-tag size="small" :type="u.openid_type === 'user_openid' ? 'success' : 'info'" effect="light">{{ u.openid_type === 'user_openid' ? '单聊 user_openid' : '群成员 member_openid' }}</el-tag>
-                  <span class="mono small ellipsis" :title="u.openid">{{ u.openid }}</span>
-                  <el-button size="small" text @click="copy(u.openid)"><el-icon><CopyDocument /></el-icon></el-button>
+          <el-tab-pane label="资料" name="info">
+            <div v-loading="detailLoading" class="side-scroll">
+              <template v-if="detail && detail.group">
+                <div class="info-grid">
+                  <div class="info-item"><span>真实群号</span><b class="mono">{{ detail.group.group_id }}</b></div>
+                  <div class="info-item"><span>映射状态</span><b><el-tag size="small" :type="detail.group.status === 'confirmed' ? 'success' : 'info'" effect="light">{{ detail.group.status }}</el-tag></b></div>
+                  <div class="info-item wide"><span>官方群 openid</span><b class="mono small break">{{ detail.group.group_openid }}</b></div>
+                  <div class="info-item"><span>虚拟 ID（别名）</span><b class="mono">{{ detail.group.virtual_id }}</b></div>
+                  <div class="info-item"><span>来源 / 置信度</span><b>{{ detail.group.source }} / {{ Math.round((detail.group.confidence || 0) * 100) }}%</b></div>
                 </div>
-                <div class="small muted">
-                  昵称：{{ u.nickname || '—' }} · 名片：{{ u.card || '—' }} · 角色：{{ roleLabel(u.role) }}<br />
-                  来源：{{ u.source }} · 置信度 {{ Math.round((u.confidence || 0) * 100) }}% · 最近活跃：{{ u.last_seen_at ? fmtTime(u.last_seen_at) : '—' }}
+                <div class="sub-title">官方资料（/info + /bot_state）</div>
+                <div class="info-grid">
+                  <div class="info-item"><span>官方群名</span><b>{{ detail.official?.group_name || detail.group.group_name || '—' }}</b></div>
+                  <div class="info-item"><span>官方成员数</span><b>{{ detail.official?.member_count ?? '—' }}</b></div>
+                  <div class="info-item"><span>入群时间</span><b>{{ fmtJoined(detail.official?.joined_at) }}</b></div>
+                  <div class="info-item"><span>机器人是否管理员</span><b>{{ detail.official?.bot_is_admin === true ? '是' : detail.official?.bot_is_admin === false ? '否' : '未知' }}</b></div>
+                  <div class="info-item wide" v-if="detail.official?.admin_permissions"><span>管理员权限</span><b class="small break">{{ prettyJson(detail.official.admin_permissions) }}</b></div>
+                </div>
+                <div class="sub-title">野机资料（OneBot）</div>
+                <div class="info-grid">
+                  <div class="info-item"><span>野机群名</span><b>{{ detail.wild?.group_name || '—' }}</b></div>
+                  <div class="info-item"><span>野机成员数</span><b>{{ detail.wild?.member_count || '—' }}</b></div>
+                  <div class="info-item"><span>群主 QQ</span><b class="mono">{{ detail.wild?.owner_id || '—' }}</b></div>
+                  <div class="info-item"><span>目录更新时间</span><b>{{ detail.wild?.updated_at ? fmtTime(detail.wild.updated_at, false) : '—' }}</b></div>
+                </div>
+                <div class="side-actions">
+                  <el-button size="small" type="primary" :loading="refreshing" @click="refreshConv"><el-icon><Refresh /></el-icon>&nbsp;刷新官方资料 + 野机成员</el-button>
+                </div>
+              </template>
+              <div v-else class="empty-tip">暂无群资料</div>
+            </div>
+          </el-tab-pane>
+
+          <el-tab-pane label="公告" name="announces">
+            <div class="side-toolbar">
+              <el-button size="small" type="primary" :loading="annLoading" @click="loadAnnounces(true)"><el-icon><Refresh /></el-icon>&nbsp;{{ annLoaded ? '刷新群公告' : '获取群公告' }}</el-button>
+              <span class="small muted">官方 /announces</span>
+            </div>
+            <el-alert v-if="annError" type="warning" :closable="false" show-icon :title="annError" style="margin-bottom: 8px" />
+            <div class="side-scroll">
+              <div v-if="annLoaded && !annError && !annItems.length" class="empty-tip">该群暂无公告 / 入群须知（或机器人无权限读取）</div>
+              <div v-if="!annLoaded && !annLoading" class="empty-tip">点击「获取群公告」从官方接口拉取</div>
+              <div v-for="(a, i) in annItems" :key="i" class="ann-card">
+                <div class="ann-head">
+                  <el-tag size="small" :type="a.type === 'instruction' ? 'warning' : 'primary'" effect="light">{{ a.type === 'instruction' ? '入群须知' : '群公告' }}</el-tag>
+                  <el-tag v-if="a.pinned" size="small" type="danger" effect="plain">置顶</el-tag>
+                  <span class="small muted">{{ annTime(a.publish_time) }}</span>
+                  <span class="spacer"></span>
+                  <span class="small muted" v-if="a.read_count"><el-icon><View /></el-icon> {{ a.read_count }}</span>
+                </div>
+                <div class="ann-content">{{ a.content }}</div>
+                <div v-if="a.images && a.images.length" class="ann-images">
+                  <el-image v-for="(img, k) in a.images" :key="k" :src="img" :preview-src-list="a.images" :initial-index="k" fit="cover" class="ann-img" preview-teleported />
+                </div>
+                <div class="ann-foot small muted" v-if="a.publisher_name || a.publisher_openid">发布人：{{ a.publisher_name || a.publisher_openid }}</div>
+              </div>
+              <div v-if="annNextCursor" style="text-align: center; margin-top: 8px">
+                <el-button size="small" :loading="annLoading" @click="loadAnnounces(false)">加载更多公告</el-button>
+              </div>
+            </div>
+          </el-tab-pane>
+
+          <el-tab-pane label="入群申请" name="requests">
+            <div class="side-toolbar">
+              <el-button size="small" type="primary" :loading="joinLoading" @click="loadJoinRequests(true)"><el-icon><Refresh /></el-icon>&nbsp;刷新申请列表</el-button>
+              <span class="small muted">官方 /join_request_list</span>
+            </div>
+            <el-alert v-if="joinError" type="warning" :closable="false" show-icon :title="joinError" style="margin-bottom: 8px" />
+            <div class="side-scroll">
+              <div v-if="joinLoaded && !joinError && !joinReqs.length" class="empty-tip">当前没有待处理的入群申请</div>
+              <div v-if="!joinLoaded && !joinLoading" class="empty-tip">点击「刷新申请列表」拉取入群申请</div>
+              <div v-for="(j, i) in joinReqs" :key="j.join_request_id || i" class="join-card">
+                <UserAvatar :src="avatarForOpenid(j.member_openid)" :text="j.username || j.nickname || '?'" :size="34" round />
+                <div class="join-main">
+                  <div class="join-name">{{ j.username || j.nickname || j.nickname_openid || '申请人' }} <span class="small muted mono">{{ j.member_openid }}</span></div>
+                  <div class="small muted">申请 ID：<span class="mono">{{ j.join_request_id || '—' }}</span></div>
+                  <div v-if="j.risk_tips || j.comment || j.verify_content" class="small warn-text">验证信息：{{ j.risk_tips || j.comment || j.verify_content }}</div>
+                </div>
+                <div class="join-actions" v-if="j.member_openid">
+                  <el-button size="small" type="success" plain :loading="joinActing === j.member_openid" @click="actJoin(j, 'approve')">通过</el-button>
+                  <el-button size="small" type="danger" plain :loading="joinActing === j.member_openid" @click="actJoin(j, 'decline')">拒绝</el-button>
                 </div>
               </div>
-              <div class="sub-title">出现过的群（{{ pdetail.groups.length }}）</div>
-              <div v-if="!pdetail.groups.length" class="empty-tip">—</div>
-              <div v-for="g in pdetail.groups" :key="g.group_openid || g.group_id" class="map-card" :class="{ clickable: g.bound }" @click="g.bound && switchToGroup(g)">
-                <div class="map-head">
-                  <b>{{ g.group_name || g.group_openid }}</b>
-                  <el-tag v-if="g.bound" size="small" type="success" effect="light">已绑定 {{ g.group_id }}</el-tag>
-                  <el-tag v-else size="small" type="info" effect="plain">未绑定</el-tag>
-                </div>
-                <div class="small muted">{{ g.ts ? fmtTime(g.ts) : '' }}</div>
+              <div v-if="joinNextCursor" style="text-align: center; margin-top: 8px">
+                <el-button size="small" :loading="joinLoading" @click="loadJoinRequests(false)">加载更多申请</el-button>
               </div>
-              <div class="drawer-actions">
-                <el-button type="primary" @click="drawer.visible = false">关闭并发送消息</el-button>
-                <el-button @click="router.push('/mappings')">映射管理</el-button>
+            </div>
+          </el-tab-pane>
+        </el-tabs>
+      </template>
+
+      <!-- 私聊联系人 -->
+      <template v-else>
+        <div class="side-scroll" v-loading="detailLoading">
+          <template v-if="pdetail">
+            <div class="contact-head">
+              <UserAvatar :src="pdetail.avatar_url" :text="pdetail.qq_id" :size="48" round />
+              <div>
+                <div class="contact-name">{{ pdetail.qq_id }}</div>
+                <div class="small muted">{{ pdetail.friend ? (pdetail.friend.remark ? '好友（备注：' + pdetail.friend.remark + '）' : '好友') : '未在野机好友列表中' }}</div>
               </div>
-            </template>
-            <div v-else class="empty-tip">暂无联系人资料</div>
-          </div>
-        </el-tab-pane>
-      </el-tabs>
-    </el-drawer>
+            </div>
+            <div class="info-grid">
+              <div class="info-item"><span>user_openid 映射</span><b>{{ pdetail.has_user_openid ? '有（官方单聊可用）' : '无（官方单聊可能失败）' }}</b></div>
+              <div class="info-item"><span>好友</span><b>{{ pdetail.friend ? '是' : '否' }}</b></div>
+              <div class="info-item"><span>官方主动消息</span><b>{{ officialUserAvailable ? (pdetail.official_user.allow_proactive_msg === true ? '允许' : pdetail.official_user.allow_proactive_msg === false ? '已关闭' : '未知') : '未查询' }}</b></div>
+            </div>
+            <div class="side-actions">
+              <el-button size="small" type="primary" :loading="officialUserLoading" @click="loadOfficialUserInfo"><el-icon><User /></el-icon>&nbsp;拉取官方用户信息</el-button>
+            </div>
+            <div v-if="officialUserAvailable" class="official-user-box">
+              <UserAvatar v-if="pdetail.official_user.avatar" :src="pdetail.official_user.avatar" :text="pdetail.official_user.username" :size="36" round />
+              <div>
+                <div>{{ pdetail.official_user.username || '（无昵称）' }}</div>
+                <div class="small muted mono ellipsis" :title="pdetail.official_user.union_openid">union_openid: {{ pdetail.official_user.union_openid || '—' }}</div>
+              </div>
+            </div>
+            <div class="sub-title">openid 映射（{{ pdetail.users.length }}）</div>
+            <div v-for="u in pdetail.users" :key="u.openid" class="map-card">
+              <div class="map-head">
+                <el-tag size="small" :type="u.openid_type === 'user_openid' ? 'success' : 'info'" effect="light">{{ u.openid_type === 'user_openid' ? '单聊 user_openid' : '群成员 member_openid' }}</el-tag>
+                <span class="mono small ellipsis" :title="u.openid">{{ u.openid }}</span>
+                <el-button size="small" text @click="copy(u.openid)"><el-icon><CopyDocument /></el-icon></el-button>
+              </div>
+              <div class="small muted">
+                昵称：{{ u.nickname || '—' }} · 名片：{{ u.card || '—' }} · 角色：{{ roleLabel(u.role) }}<br />
+                来源：{{ u.source }} · 置信度 {{ Math.round((u.confidence || 0) * 100) }}% · 最近活跃：{{ u.last_seen_at ? fmtTime(u.last_seen_at, false) : '—' }}
+              </div>
+            </div>
+            <div class="sub-title">出现过的群（{{ pdetail.groups.length }}）</div>
+            <div v-if="!pdetail.groups.length" class="empty-tip">—</div>
+            <div v-for="g in pdetail.groups" :key="g.group_openid || g.group_id" class="map-card" :class="{ clickable: g.bound }" @click="g.bound && switchToGroup(g)">
+              <div class="map-head">
+                <b class="ellipsis">{{ g.group_name || g.group_openid }}</b>
+                <el-tag v-if="g.bound" size="small" type="success" effect="light">已绑定 {{ g.group_id }}</el-tag>
+                <el-tag v-else size="small" type="info" effect="plain">未绑定</el-tag>
+              </div>
+              <div class="small muted">{{ g.ts ? fmtTime(g.ts, false) : '' }}</div>
+            </div>
+          </template>
+          <div v-else class="empty-tip">暂无联系人资料</div>
+        </div>
+      </template>
+    </aside>
 
     <input ref="fileInput" type="file" accept="image/*" multiple style="display: none" @change="onFilesPicked" />
   </div>
@@ -478,6 +554,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { api } from '../api'
+import UserAvatar from '../components/UserAvatar.vue'
 import { useConfigStore } from '../stores/config'
 import { useStatusStore } from '../stores/status'
 import { copyText, debounce, fmtClock, fmtTime, prettyJson, roleLabel, shortText } from '../utils'
@@ -518,13 +595,31 @@ const advPop = ref(false)
 const mentionPop = ref(false)
 const nearBottom = ref(true)
 
+// 搜索
+const searchOpen = ref(false)
+const searchQ = ref('')
+
+// 右侧面板
+const sideOpen = ref(window.innerWidth >= 1280)
+const sideTab = ref('members')
+
 const detail = ref<any>(null)
 const pdetail = ref<any>(null)
-const drawer = reactive({ visible: false, tab: 'info', loading: false })
+const detailLoading = ref(false)
 const annLoading = ref(false)
 const annLoaded = ref(false)
 const annError = ref('')
 const annItems = ref<any[]>([])
+const annNextCursor = ref('')
+const joinLoading = ref(false)
+const joinLoaded = ref(false)
+const joinError = ref('')
+const joinReqs = ref<any[]>([])
+const joinNextCursor = ref('')
+const joinActing = ref('')
+const muteLoading = ref(false)
+const muteState = ref<any>(null)
+const officialUserLoading = ref(false)
 
 const EMOJIS = ['😀', '😁', '😂', '🤣', '😊', '😍', '🤔', '😅', '😭', '😡', '👍', '👌', '🙏', '🤝', '👏', '🎉', '❤️', '🔥', '👀', '✅', '❌', '⚠️', '🌹', '🍉', '☕', '🤖', '💡', '📌']
 
@@ -534,8 +629,22 @@ const newPhrase = ref('')
 const status = computed(() => statusStore.status || {})
 const officialOnline = computed(() => !!status.value.health?.official_online)
 const onebotOnline = computed(() => !!status.value.health?.onebot_online)
+const selfId = computed(() => Number(status.value.self_id || 0))
+const botAvatar = computed(() => (selfId.value ? `https://q1.qlogo.cn/g?b=qq&nk=${selfId.value}&s=100` : ''))
 
-// ---------------- 会话列表 ----------------
+function userAvatar(qq: any) {
+  const v = String(qq ?? '').trim()
+  return /^\d+$/.test(v) && v !== '0' ? `https://q1.qlogo.cn/g?b=qq&nk=${v}&s=100` : ''
+}
+
+function avatarForOpenid(openid: any) {
+  const o = String(openid || '')
+  if (!o) return ''
+  const m = (detail.value?.members || []).find((x: any) => x.openid === o)
+  return m?.avatar_url || ''
+}
+
+// ---------------- 置顶 / 会话列表 ----------------
 const groupCount = computed(() => convs.value.filter((c) => c.type === 'group').length)
 const privateCount = computed(() => convs.value.filter((c) => c.type === 'private').length)
 const filteredConvs = computed(() => {
@@ -564,16 +673,33 @@ async function loadConversations() {
   }
 }
 
+async function togglePin(c: any) {
+  try {
+    const r = await api('/chat/pins', { method: 'POST', body: { key: c.key, pinned: !c.pinned } })
+    ElMessage.success(c.pinned ? '已取消置顶' : '已置顶')
+    for (const it of convs.value) it.pinned = (r.keys || []).includes(it.key)
+    await loadConversations()
+  } catch (e: any) {
+    ElMessage.error(e?.message || '置顶操作失败')
+  }
+}
+
 function selectConv(c: any) {
   active.value = c
   unread[c.key] = 0
-  drawer.visible = false
   detail.value = null
   pdetail.value = null
+  muteState.value = null
   annLoaded.value = false
   annItems.value = []
+  annNextCursor.value = ''
   annError.value = ''
+  joinLoaded.value = false
+  joinReqs.value = []
+  joinNextCursor.value = ''
+  joinError.value = ''
   memberSearch.value = ''
+  searchQ.value = ''
   atList.value = []
   pendingImages.value = []
   quoted.value = ''
@@ -581,10 +707,23 @@ function selectConv(c: any) {
   keyboardJson.value = ''
   useMarkdown.value = false
   viaMode.value = 'auto'
+  sideTab.value = c.type === 'group' ? 'members' : 'contact'
   loadHistory(true)
   if (c.type === 'group') loadGroupDetail(true)
   else loadPrivateDetail(true)
 }
+
+function toggleSearch() {
+  searchOpen.value = !searchOpen.value
+  if (!searchOpen.value) {
+    searchQ.value = ''
+    loadHistory(true)
+  }
+}
+
+const onSearchInput = debounce(() => {
+  if (active.value) loadHistory(true)
+}, 350)
 
 // ---------------- 历史消息 ----------------
 function recordToItem(d: any) {
@@ -594,8 +733,11 @@ function recordToItem(d: any) {
     error: d.error || '', text: d.text_summary ?? d.text ?? '', segments: extra.segments || d.segments || null,
     sender: extra.sender || d.sender || null, mode: extra.mode || d.mode || '', label: extra.label || d.label || '',
     message_id: d.onebot_message_id ?? d.message_id ?? null, group_id: d.group_id ?? null, user_id: d.user_id ?? null,
-    official_msg_id: extra.official_msg_id || d.official_msg_id || '', sender_openid: d.sender_openid || '',
-    scenario: extra.scenario || '',
+    official_msg_id: d.official_msg_id || extra.official_msg_id || '', sender_openid: d.sender_openid || '',
+    wild_message_id: d.wild_message_id || extra.wild_message_id || '',
+    reply_to: d.reply_to || extra.reply_to || null,
+    recalled: !!(d.recalled ?? extra.recalled), recalled_via: d.recalled_via || extra.recalled_via || '',
+    scenario: d.scenario || extra.scenario || '',
   }
 }
 
@@ -609,7 +751,7 @@ async function loadHistory(reset = true) {
     loadingHistory.value = true
   }
   try {
-    const r = await api('/chat/history', { query: { chat_type: c.type, target_id: c.id, limit: 50, before_id: reset ? '' : oldestId.value } })
+    const r = await api('/chat/history', { query: { chat_type: c.type, target_id: c.id, limit: 50, before_id: reset ? '' : oldestId.value, q: searchQ.value.trim() } })
     if (!active.value || active.value.key !== c.key) return
     const items = (r.items || []).map((x: any) => ({ ...x }))
     if (reset) {
@@ -660,9 +802,7 @@ function onMsgScroll() {
 async function loadGroupDetail(silent = false) {
   const c = active.value
   if (!c || c.type !== 'group') return
-  if (!silent) {
-    drawer.loading = true
-  }
+  if (!silent) detailLoading.value = true
   try {
     const r = await api('/chat/group/detail', { query: { group_id: c.id } })
     if (!active.value || active.value.key !== c.key) return
@@ -670,14 +810,14 @@ async function loadGroupDetail(silent = false) {
   } catch (e: any) {
     if (!silent) ElMessage.error(e?.message || '加载群详情失败')
   } finally {
-    drawer.loading = false
+    detailLoading.value = false
   }
 }
 
 async function loadPrivateDetail(silent = false) {
   const c = active.value
   if (!c || c.type !== 'private') return
-  if (!silent) drawer.loading = true
+  if (!silent) detailLoading.value = true
   try {
     const r = await api('/chat/private/detail', { query: { qq_id: c.id } })
     if (!active.value || active.value.key !== c.key) return
@@ -685,37 +825,35 @@ async function loadPrivateDetail(silent = false) {
   } catch (e: any) {
     if (!silent) ElMessage.error(e?.message || '加载联系人资料失败')
   } finally {
-    drawer.loading = false
+    detailLoading.value = false
   }
 }
 
-function openDrawer(tab: string) {
-  drawer.tab = tab
-  drawer.visible = true
-  if (active.value?.type === 'group') {
-    if (!detail.value) loadGroupDetail()
-    if (tab === 'announces' && !annLoaded.value) loadAnnounces()
-  } else if (!pdetail.value) {
-    loadPrivateDetail()
-  }
+function onSideTabChange(name: any) {
+  if (!active.value || active.value.type !== 'group') return
+  if (name === 'announces' && !annLoaded.value) loadAnnounces(true)
+  if (name === 'requests' && !joinLoaded.value) loadJoinRequests(true)
+  if (name === 'members') loadMuteState()
 }
 
-async function loadAnnounces() {
+async function loadAnnounces(reset = true) {
   if (!active.value || active.value.type !== 'group') return
   annLoading.value = true
   annError.value = ''
+  if (reset) {
+    annItems.value = []
+    annNextCursor.value = ''
+    annLoaded.value = false
+  }
   try {
-    const r = await api('/chat/group/announces', { query: { group_id: active.value.id } })
+    const r = await api('/chat/group/announces', { query: { group_id: active.value.id, cursor: reset ? '' : annNextCursor.value, limit: 20 } })
     if (r.ok) {
+      annItems.value = reset ? (r.items || []) : [...annItems.value, ...(r.items || [])]
+      annNextCursor.value = r.next_cursor || ''
       annLoaded.value = true
-      const d = r.data
-      if (Array.isArray(d)) annItems.value = d
-      else if (d && Array.isArray(d.announcements)) annItems.value = d.announcements
-      else annItems.value = d ? [d] : []
     } else {
       annError.value = r.error || '获取群公告失败（可能需要机器人在群内有权限或官方接口不支持）'
       annLoaded.value = true
-      annItems.value = []
     }
   } catch (e: any) {
     annError.value = e?.message || '获取群公告失败'
@@ -724,10 +862,76 @@ async function loadAnnounces() {
   }
 }
 
+function annTime(t: string) {
+  if (!t) return ''
+  const d = new Date(t)
+  if (isNaN(d.getTime())) return t
+  const pad = (n: number) => (n < 10 ? '0' + n : '' + n)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function loadJoinRequests(reset = true) {
+  if (!active.value || active.value.type !== 'group') return
+  joinLoading.value = true
+  joinError.value = ''
+  if (reset) {
+    joinReqs.value = []
+    joinNextCursor.value = ''
+    joinLoaded.value = false
+  }
+  try {
+    const r = await api('/chat/group/join_requests', { query: { group_id: active.value.id, cursor: reset ? '' : joinNextCursor.value, limit: 20 } })
+    if (r.ok) {
+      joinReqs.value = reset ? (r.items || []) : [...joinReqs.value, ...(r.items || [])]
+      joinNextCursor.value = r.next_cursor || ''
+      joinLoaded.value = true
+    } else {
+      joinError.value = r.error || '获取入群申请失败（需要机器人是群管理员）'
+      joinLoaded.value = true
+    }
+  } catch (e: any) {
+    joinError.value = e?.message || '获取入群申请失败'
+  } finally {
+    joinLoading.value = false
+  }
+}
+
+async function actJoin(j: any, op: 'approve' | 'decline') {
+  const who = j.username || j.nickname || j.member_openid
+  let reject_reason = ''
+  let add_block = false
+  const label = op === 'approve' ? '通过' : '拒绝'
+  try {
+    if (op === 'decline') {
+      const r: any = await ElMessageBox.prompt(`确定拒绝 ${who} 的入群申请吗？可填写拒绝理由（可选）`, '拒绝入群申请', {
+        confirmButtonText: '拒绝', cancelButtonText: '取消', inputPlaceholder: '拒绝理由（可选）',
+        inputValidator: () => true, type: 'warning',
+      })
+      reject_reason = String(r.value || '').trim()
+    } else {
+      await ElMessageBox.confirm(`确定通过 ${who} 的入群申请吗？`, '通过入群申请', { confirmButtonText: '通过', cancelButtonText: '取消' })
+    }
+  } catch {
+    return
+  }
+  joinActing.value = j.member_openid
+  try {
+    const r = await api('/chat/group/join_request_action', {
+      method: 'POST',
+      body: { group_id: active.value.id, member_openid: j.member_openid, op, join_request_id: j.join_request_id || undefined, reject_reason: reject_reason || undefined, add_to_member_blacklist: add_block },
+    })
+    ElMessage.success(r.message || `已${label}`)
+    await loadJoinRequests(true)
+  } catch (e: any) {
+    ElMessage.error(e?.message || `${label}失败`)
+  } finally {
+    joinActing.value = ''
+  }
+}
+
 const drawerTitle = computed(() => {
   if (!active.value) return ''
-  if (active.value.type === 'group') return `群详情 · ${active.value.title}`
-  return `联系人 · ${active.value.title}`
+  return active.value.type === 'group' ? `群详情 · ${active.value.title}` : `联系人 · ${active.value.title}`
 })
 
 // ---------------- 刷新（官方资料 + 野机成员） ----------------
@@ -743,6 +947,7 @@ async function refreshConv() {
       ElMessage.success(notes || '已刷新群资料')
       await loadConversations()
       if (c.key !== active.value?.key) return
+      if (muteState.value) loadMuteState()
     } else {
       await loadPrivateDetail(true)
       await loadConversations()
@@ -755,13 +960,40 @@ async function refreshConv() {
   }
 }
 
-// ---------------- 成员 & 群管理（经野机） ----------------
+// ---------------- 成员 & 群管理 ----------------
 const filteredMembers = computed(() => {
   const list = detail.value?.members || []
   const kw = memberSearch.value.trim().toLowerCase()
   if (!kw) return list
   return list.filter((m: any) => `${m.nickname} ${m.card} ${m.user_id}`.toLowerCase().includes(kw))
 })
+
+const mutedMembers = computed(() => {
+  if (!muteState.value || !muteState.value.ok) return []
+  return Array.isArray(muteState.value.members) ? muteState.value.members : []
+})
+
+function isMuted(m: any): boolean {
+  for (const x of mutedMembers.value) {
+    if (!x || typeof x !== 'object') continue
+    if (m.openid && x.member_openid && x.member_openid === m.openid) return true
+    if (x.user_id !== undefined && String(x.user_id) === String(m.user_id)) return true
+  }
+  return false
+}
+
+async function loadMuteState() {
+  if (!active.value || active.value.type !== 'group') return
+  muteLoading.value = true
+  try {
+    const r = await api('/chat/group/mute_state', { query: { group_id: active.value.id } })
+    muteState.value = r
+  } catch (e: any) {
+    muteState.value = { ok: false, error: e?.message || '查询失败', members: [] }
+  } finally {
+    muteLoading.value = false
+  }
+}
 
 async function onMemberCommand(row: any, cmd: string) {
   if (!active.value || active.value.type !== 'group') return
@@ -770,13 +1002,17 @@ async function onMemberCommand(row: any, cmd: string) {
     await copy(String(row.user_id))
     return
   }
+  if (cmd === 'openid') {
+    if (row.openid) await copy(row.openid)
+    return
+  }
   if (cmd === 'set_card') {
     let card = ''
     try {
-      const r = await ElMessageBox.prompt(`为 ${who} 设置群名片（留空表示清除名片）`, '设置群名片', {
+      const r: any = await ElMessageBox.prompt(`为 ${who} 设置群名片（留空表示清除名片）`, '设置群名片', {
         confirmButtonText: '确定', cancelButtonText: '取消', inputValue: row.card || '', inputValidator: () => true,
       })
-      card = (r as any).value ?? ''
+      card = r.value ?? ''
     } catch {
       return
     }
@@ -785,9 +1021,9 @@ async function onMemberCommand(row: any, cmd: string) {
   }
   if (cmd.startsWith('ban:')) {
     const duration = parseInt(cmd.split(':')[1], 10)
-    const label = duration > 0 ? `禁言 ${duration >= 86400 ? duration / 86400 + ' 天' : duration >= 3600 ? duration / 3600 + ' 小时' : duration / 60 + ' 分钟'}（经野机）` : '解除禁言（经野机）'
+    const label = duration > 0 ? `禁言 ${duration >= 86400 ? duration / 86400 + ' 天' : duration >= 3600 ? duration / 3600 + ' 小时' : duration / 60 + ' 分钟'}` : '解除禁言'
     try {
-      await ElMessageBox.confirm(`确定要对 ${who} 执行「${label}」吗？`, '群管理确认', { type: 'warning', confirmButtonText: '执行', cancelButtonText: '取消' })
+      await ElMessageBox.confirm(`确定要对 ${who} 执行「${label}」吗？（优先走官方接口，失败自动回退野机）`, '群管理确认', { type: 'warning', confirmButtonText: '执行', cancelButtonText: '取消' })
     } catch {
       return
     }
@@ -796,7 +1032,7 @@ async function onMemberCommand(row: any, cmd: string) {
   }
   if (cmd === 'kick') {
     try {
-      await ElMessageBox.confirm(`确定要把 ${who} 移出本群吗？（经野机 OneBot set_group_kick，不可撤销）`, '移出本群', {
+      await ElMessageBox.confirm(`确定要把 ${who} 移出本群吗？（不可撤销）`, '移出本群', {
         type: 'warning', confirmButtonText: '移出', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger',
       })
     } catch {
@@ -813,12 +1049,33 @@ async function memberAction(row: any, payload: any) {
     const r = await api('/chat/group/member_action', { method: 'POST', body: { group_id: c.id, user_id: row.user_id, ...payload } })
     if (r.ok) {
       ElMessage.success(r.message || '操作成功')
-      setTimeout(() => loadGroupDetail(true), 400)
+      setTimeout(() => { loadGroupDetail(true); if (muteState.value) loadMuteState() }, 400)
     } else {
       ElMessage.error(r.error || r.message || '操作失败')
     }
   } catch (e: any) {
     ElMessage.error(e?.message || '操作失败')
+  }
+}
+
+// ---------------- 官方用户信息（私聊） ----------------
+const officialUserAvailable = computed(() => !!(pdetail.value && pdetail.value.official_user))
+
+async function loadOfficialUserInfo() {
+  if (!active.value || active.value.type !== 'private') return
+  officialUserLoading.value = true
+  try {
+    const r = await api('/chat/private/user_info', { method: 'POST', body: { qq_id: active.value.id } })
+    if (r.ok) {
+      ElMessage.success('已获取官方用户信息')
+      await loadPrivateDetail(true)
+    } else {
+      ElMessage.warning(r.error || '获取失败（可能需要用户与机器人为好友）')
+    }
+  } catch (e: any) {
+    ElMessage.error(e?.message || '获取失败')
+  } finally {
+    officialUserLoading.value = false
   }
 }
 
@@ -854,9 +1111,7 @@ async function send() {
   const segs: any[] = []
   for (const q of atList.value) segs.push({ type: 'at', data: { qq: String(q) } })
   let text = draft.value
-  if (quoted.value) {
-    text = `「${quoted.value}」\n` + text
-  }
+  if (quoted.value) text = `「${quoted.value}」\n` + text
   if (text.trim()) segs.push({ type: 'text', data: { text } })
   for (const img of pendingImages.value) {
     const low = img.data.toLowerCase()
@@ -865,7 +1120,10 @@ async function send() {
   }
   if (!segs.length) return
   const body: any = { chat_type: c.type, target_id: c.id, segments: segs, via: viaMode.value }
-  if (replyTarget.value && viaMode.value !== 'onebot') body.reply_msg_id = replyTarget.value.id
+  if (replyTarget.value && viaMode.value !== 'onebot') {
+    body.reply_msg_id = replyTarget.value.id
+    body.reply_label = replyTarget.value.label
+  }
   if (useMarkdown.value && text.trim() && c.type === 'group') body.markdown = text
   if (keyboardJson.value.trim()) body.keyboard = JSON.parse(keyboardJson.value)
   sending.value = true
@@ -887,6 +1145,36 @@ async function send() {
     ElMessage.error(e?.message || '发送失败')
   } finally {
     sending.value = false
+  }
+}
+
+// ---------------- 撤回 ----------------
+function canRecall(m: any): boolean {
+  if (m.recalled) return false
+  if (m.direction === 'notice') return false
+  return !!(m.official_msg_id || m.wild_message_id)
+}
+
+async function recallMsg(m: any) {
+  const c = active.value
+  if (!c) return
+  try {
+    await ElMessageBox.confirm(
+      m.direction === 'outbound'
+        ? '确定要撤回这条消息吗？（优先走官方撤回接口，失败时尝试野机 delete_msg；官方仅支持 2 分钟内的消息）'
+        : '确定要撤回这条群成员消息吗？（需要机器人是群管理员，且消息在 2 分钟内；失败时会尝试野机 delete_msg）',
+      '撤回消息', { type: 'warning', confirmButtonText: '撤回', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const r = await api('/chat/recall', { method: 'POST', body: { record_id: m.id, chat_type: c.type, target_id: c.id } })
+    ElMessage.success(r.message || '已撤回')
+    m.recalled = true
+    m.recalled_via = r.via || ''
+  } catch (e: any) {
+    ElMessage.error(e?.message || '撤回失败')
   }
 }
 
@@ -951,10 +1239,10 @@ async function onPaste(e: ClipboardEvent) {
 async function addImageUrl() {
   let url = ''
   try {
-    const r = await ElMessageBox.prompt('输入图片 URL（http/https，官方机器人服务器需能访问；或直接粘贴 base64:// 数据）', '添加图片链接', {
+    const r: any = await ElMessageBox.prompt('输入图片 URL（http/https，官方机器人服务器需能访问；或直接粘贴 base64:// 数据）', '添加图片链接', {
       confirmButtonText: '添加', cancelButtonText: '取消', inputPlaceholder: 'https://example.com/pic.png',
     })
-    url = String((r as any).value || '').trim()
+    url = String(r.value || '').trim()
   } catch {
     return
   }
@@ -978,6 +1266,7 @@ function addMention(qq: string) {
 
 function quoteText(m: any) {
   quoted.value = m.text || (m.sender?.nickname || '')
+  replyTarget.value = null
   inputRef.value?.focus?.()
 }
 
@@ -985,6 +1274,7 @@ function setReply(m: any) {
   if (!m.official_msg_id) return
   const who = m.sender?.card || m.sender?.nickname || '消息'
   replyTarget.value = { id: m.official_msg_id, label: `@${who}：${shortText(m.text || '', 16)}` }
+  quoted.value = ''
   inputRef.value?.focus?.()
 }
 
@@ -1004,6 +1294,11 @@ function savePhrases() {
   }
 }
 
+function switchToGroup(g: any) {
+  const target = convs.value.find((c) => c.key === `g:${g.group_id}`)
+  if (target) selectConv(target)
+}
+
 async function onHeaderCommand(cmd: string) {
   const c = active.value
   if (!c) return
@@ -1014,6 +1309,14 @@ async function onHeaderCommand(cmd: string) {
     else ElMessage.warning('没有可复制的 openid')
   } else if (cmd === 'mapping') router.push('/mappings')
   else if (cmd === 'reload') loadHistory(true)
+  else if (cmd === 'export') {
+    const a = document.createElement('a')
+    a.href = `/api/chat/export?chat_type=${encodeURIComponent(c.type)}&target_id=${encodeURIComponent(c.id)}`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    ElMessage.success('已开始导出聊天记录（txt）')
+  }
 }
 
 async function copy(text: string) {
@@ -1022,20 +1325,6 @@ async function copy(text: string) {
 }
 
 // ---------------- 展示辅助 ----------------
-const PALETTE = ['linear-gradient(135deg,#3b82f6,#6366f1)', 'linear-gradient(135deg,#10b981,#059669)', 'linear-gradient(135deg,#f59e0b,#d97706)', 'linear-gradient(135deg,#ef4444,#dc2626)', 'linear-gradient(135deg,#8b5cf6,#7c3aed)', 'linear-gradient(135deg,#06b6d4,#0891b2)', 'linear-gradient(135deg,#ec4899,#db2777)']
-
-function avatarColor(c: any) {
-  const s = String(c?.id ?? c?.title ?? '0')
-  let h = 0
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0
-  return PALETTE[h % PALETTE.length]
-}
-
-function avatarText(c: any) {
-  const t = String(c?.title || '').trim()
-  return t ? t.slice(0, 1) : (c?.type === 'group' ? '群' : 'Q')
-}
-
 function senderInitial(m: any) {
   const t = String(m.sender?.card || m.sender?.nickname || '?')
   return t.slice(0, 1)
@@ -1068,6 +1357,13 @@ function atName(qq: any) {
   const m = (detail.value?.members || []).find((x: any) => String(x.user_id) === q)
   if (m) return m.card || m.nickname || q
   return q
+}
+
+function fmtJoined(v: any) {
+  if (v === undefined || v === null || v === '') return '—'
+  if (typeof v === 'number') return fmtTime(v > 1e12 ? v / 1000 : v)
+  const n = Date.parse(String(v))
+  return isNaN(n) ? String(v) : fmtTime(n / 1000)
 }
 
 function showDateDivider(idx: number) {
@@ -1149,17 +1445,16 @@ function handleChatEvent(d: any) {
   }
 }
 
-watch(
-  () => statusStore.chatTick,
-  () => {
-    const evt = statusStore.chatEvents[0]
-    handleChatEvent(evt)
-  },
-)
+watch(() => statusStore.chatTick, () => { handleChatEvent(statusStore.chatEvents[0]) })
+watch(() => statusStore.chatRecalledTick, () => {
+  const ev = statusStore.chatRecalledEvents[0]
+  if (!ev) return
+  const m = messages.value.find((x) => x.id === ev.record_id)
+  if (m) { m.recalled = true; m.recalled_via = ev.via || '' }
+})
+watch(searchQ, () => onSearchInput())
 
-const refreshOnMapping = debounce(() => {
-  loadConversations()
-}, 400)
+const refreshOnMapping = debounce(() => { loadConversations() }, 400)
 watch(() => statusStore.mappingsTick, refreshOnMapping)
 
 // ---------------- 生命周期 ----------------
@@ -1172,7 +1467,6 @@ onMounted(async () => {
   }
   await configStore.ensure().catch(() => {})
   await loadConversations()
-  // 支持 /chat?key=g:123 或 ?type=group&id=123 直接打开会话
   const params = new URLSearchParams(location.search)
   const key = params.get('key')
   const type = params.get('type')
@@ -1182,7 +1476,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  drawer.visible = false
+  // nothing
 })
 </script>
 
@@ -1197,7 +1491,7 @@ onUnmounted(() => {
 
 /* ---------- 会话列表 ---------- */
 .conv-panel {
-  width: 286px;
+  width: 270px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1233,8 +1527,8 @@ onUnmounted(() => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 8px;
+  gap: 9px;
+  padding: 8px 6px 8px 8px;
   border-radius: 10px;
   cursor: pointer;
   transition: background 0.12s ease;
@@ -1245,17 +1539,11 @@ onUnmounted(() => {
 .conv-item.active {
   background: var(--accent-soft);
 }
-.conv-avatar {
-  width: 38px;
-  height: 38px;
-  flex: none;
-  border-radius: 10px;
-  color: #fff;
-  font-weight: 700;
-  font-size: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.conv-item.pinned {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.10), transparent 70%);
+}
+.conv-item.pinned.active {
+  background: var(--accent-soft);
 }
 .conv-main {
   flex: 1;
@@ -1297,6 +1585,22 @@ onUnmounted(() => {
 }
 .conv-last.failed {
   color: var(--bad);
+}
+.pin-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.conv-item:hover .pin-btn,
+.pin-btn.on {
+  opacity: 1;
+}
+.pin-btn.on {
+  color: #f59e0b;
 }
 .unread-badge {
   position: absolute;
@@ -1341,18 +1645,6 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
-.chat-avatar {
-  width: 38px;
-  height: 38px;
-  flex: none;
-  border-radius: 10px;
-  color: #fff;
-  font-weight: 700;
-  font-size: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
 .chat-title-wrap {
   flex: 1;
   min-width: 0;
@@ -1377,6 +1669,15 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   flex: none;
+}
+.chat-search-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
 }
 .warn-text {
   color: var(--warn);
@@ -1408,12 +1709,6 @@ onUnmounted(() => {
   font-size: 11px;
   color: var(--muted);
 }
-.msg-row {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-  align-items: flex-start;
-}
 .notice-row {
   text-align: center;
   margin: 6px 0 10px;
@@ -1430,23 +1725,14 @@ onUnmounted(() => {
   line-height: 1.6;
   word-break: break-word;
 }
+.msg-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  align-items: flex-start;
+}
 .msg-row.out {
   justify-content: flex-end;
-}
-.msg-avatar {
-  width: 34px;
-  height: 34px;
-  flex: none;
-  border-radius: 10px;
-  color: #fff;
-  font-weight: 700;
-  font-size: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.msg-avatar.bot {
-  border-radius: 50%;
 }
 .msg-bubble-wrap {
   max-width: min(76%, 680px);
@@ -1495,6 +1781,32 @@ onUnmounted(() => {
   background: rgba(220, 38, 38, 0.08);
   border-color: rgba(220, 38, 38, 0.35);
 }
+.msg-bubble.recalled {
+  opacity: 0.7;
+  background: transparent;
+  border-style: dashed;
+}
+.recalled-text {
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+}
+.reply-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  border-left: 2px solid var(--el-color-primary);
+  padding: 1px 6px;
+  margin-bottom: 4px;
+  background: rgba(59, 130, 246, 0.06);
+  border-radius: 0 4px 4px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
 .msg-bubble .seg-text {
   white-space: pre-wrap;
 }
@@ -1532,6 +1844,9 @@ onUnmounted(() => {
   height: 16px;
   padding: 0 4px;
   font-size: 11px;
+}
+.danger-link {
+  color: var(--bad);
 }
 
 /* ---------- 输入区 ---------- */
@@ -1723,25 +2038,140 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
-/* ---------- 抽屉内容 ---------- */
+/* ---------- 右侧面板 ---------- */
+.side-panel {
+  width: 310px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  min-width: 0;
+}
+.side-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 8px 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.side-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+.side-tabs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.side-tabs :deep(.el-tabs__header) {
+  margin: 0;
+  padding: 0 8px;
+  flex: none;
+}
+.side-tabs :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.side-tabs :deep(.el-tab-pane) {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.side-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  flex-wrap: wrap;
+}
+.side-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 10px 12px;
+}
+.member-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 6px 10px;
+}
+.member-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  min-width: 0;
+}
+.member-row:hover {
+  background: var(--panel-2);
+}
+.member-row.muted {
+  opacity: 0.75;
+}
+.member-names {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+.member-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.m-name {
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
+}
+.mini-tag {
+  height: 17px;
+  padding: 0 4px;
+  font-size: 10px;
+  flex: none;
+}
+.mute-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 10px 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
 .info-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 16px;
+  gap: 6px 8px;
 }
 .info-item {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 8px 10px;
+  padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-2);
   min-width: 0;
-  font-size: 13px;
+  font-size: 12.5px;
+}
+.info-item.wide {
+  grid-column: 1 / -1;
 }
 .info-item span {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--muted);
 }
 .info-item b {
@@ -1753,8 +2183,8 @@ onUnmounted(() => {
 }
 .sub-title {
   font-weight: 600;
-  font-size: 13.5px;
-  margin: 14px 0 8px;
+  font-size: 12.5px;
+  margin: 12px 0 6px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1762,49 +2192,110 @@ onUnmounted(() => {
 .sub-title::before {
   content: '';
   width: 3px;
-  height: 13px;
+  height: 12px;
   border-radius: 2px;
   background: var(--el-color-primary);
 }
-.drawer-actions {
+.side-actions {
   display: flex;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 10px;
   flex-wrap: wrap;
 }
-.member-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.mini-avatar {
-  width: 28px;
-  height: 28px;
-  flex: none;
-  border-radius: 8px;
-  color: #fff;
-  font-weight: 700;
-  font-size: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.member-names {
-  min-width: 0;
-  line-height: 1.3;
-}
 .ann-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  padding: 8px 10px;
   margin-bottom: 8px;
+}
+.ann-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.ann-head .spacer {
+  flex: 1;
+}
+.ann-content {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.ann-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ann-img {
+  width: 72px;
+  height: 72px;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.ann-foot {
+  margin-top: 6px;
+}
+.join-card {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  margin-bottom: 8px;
+}
+.join-main {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+.join-name {
+  font-size: 13px;
+  font-weight: 500;
+  word-break: break-all;
+}
+.join-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: none;
+}
+.contact-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.contact-name {
+  font-size: 16px;
+  font-weight: 700;
+}
+.official-user-box {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  margin-top: 8px;
+  min-width: 0;
+  font-size: 13px;
 }
 .map-card {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel-2);
-  padding: 9px 12px;
-  margin-bottom: 8px;
-  line-height: 1.65;
+  padding: 7px 9px;
+  margin-bottom: 6px;
+  line-height: 1.6;
   min-width: 0;
+  font-size: 12.5px;
 }
 .map-card.clickable {
   cursor: pointer;
@@ -1815,7 +2306,7 @@ onUnmounted(() => {
 .map-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   margin-bottom: 4px;
   min-width: 0;
 }
@@ -1824,15 +2315,27 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1440px) {
   .conv-panel {
     width: 232px;
+  }
+  .side-panel {
+    width: 264px;
   }
   .msg-bubble-wrap {
     max-width: 84%;
   }
-  .chat-header-actions .hide-sm {
+  .chat-header-actions .hide-sm,
+  .composer-tools .hide-sm {
     display: none;
+  }
+}
+@media (max-width: 1100px) {
+  .conv-panel {
+    width: 200px;
+  }
+  .side-panel {
+    width: 240px;
   }
 }
 </style>

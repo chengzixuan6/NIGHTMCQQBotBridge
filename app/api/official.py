@@ -1,9 +1,10 @@
 """官方机器人连接控制 API（连接 / 断开 / 刷新 token / 自身信息）。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..logging_setup import emit
+from ..official import endpoints as official_endpoints
 from ..official.auth import OfficialAuthError
 from ..runtime import get_runtime
 from .deps import require_auth
@@ -53,3 +54,40 @@ async def official_me(sid: str = Depends(require_auth)):
         gb["me"] = data
         rt.bridge.gateway.bot_info = gb
     return {"ok": ok, "data": data if ok else None, "error": err}
+
+
+# ================================================================== 官方 API 接口目录 / 通用调用
+@router.get("/endpoints")
+async def official_endpoints_list(sid: str = Depends(require_auth)):
+    """返回已适配的全部 QQ 官方 OpenAPI 接口（供「官方 API 工具箱」选择调用）。"""
+    return {"items": official_endpoints.get_catalog()}
+
+
+@router.post("/call")
+async def official_call(body: dict = Body(...), sid: str = Depends(require_auth)):
+    rt = get_runtime()
+    endpoint_id = str((body or {}).get("endpoint_id") or "")
+    values = (body or {}).get("values") or {}
+    if not endpoint_id:
+        raise HTTPException(400, "缺少 endpoint_id")
+    res = await official_endpoints.call_endpoint(rt.bridge.sender, endpoint_id, values if isinstance(values, dict) else {})
+    emit(
+        "official",
+        f"官方 API 调用 {endpoint_id}（{res.get('method')} {res.get('path')}）→ "
+        + ("成功" if res.get("ok") else f"失败：{res.get('error')}"),
+        "INFO" if res.get("ok") else "WARNING",
+    )
+    return res
+
+
+@router.post("/share_link")
+async def official_share_link(body: dict = Body(default={}), sid: str = Depends(require_auth)):
+    rt = get_runtime()
+    ok, data, err = await rt.bridge.sender.generate_url_link(str((body or {}).get("callback_data") or "") or None)
+    if not ok:
+        raise HTTPException(400, err or "生成分享链接失败")
+    url = ""
+    if isinstance(data, dict):
+        d = data.get("data") if isinstance(data.get("data"), dict) else data
+        url = str(d.get("url") or "")
+    return {"ok": True, "url": url, "data": data}
