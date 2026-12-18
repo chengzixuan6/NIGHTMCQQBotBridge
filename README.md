@@ -807,3 +807,37 @@ A：官方事件、字段提取、错误码翻译、intents 计算都集中在 `
 - 不要伪造 `openid`、不要绕过鉴权；所有真实号码只能来自你自己的野机或人工确认。
 - 服务默认仅监听 `127.0.0.1`。如需暴露到公网，请自行增加 HTTPS、反向代理与访问控制，并修改管理员密码与 `access_token`。
 - 「允许下游发送消息」默认关闭；开启前请确认所有能连接下联端口的下游程序都是可信的。
+
+
+---
+
+## 21. 统计数据
+
+下面的下载与访问数据由 GitHub Actions 每天自动从 GitHub API 拉取并更新（`.github/workflows/readme-stats.yml`），也可以手动运行 `python tools/update_readme_stats.py` 刷新。
+口径：Release 资产下载次数为 GitHub 累计计数（同一人多次下载会重复计）；仓库访问量 / 独立访问者 / 克隆数来自 GitHub traffic 接口，只保留最近 14 天，「累计访问量」从本统计开始记录之日算起（历史数据无法补回）。
+
+<!-- STATS:START -->
+*自动更新于 2026-12-18 17:17 UTC，数据来自 GitHub API（Release 资产下载次数、仓库访问流量，流量只保留最近 14 天）。*
+
+| 指标 | 数值 |
+|---|---:|
+| Release 资产下载合计 | 1 |
+| 最近 14 天仓库访问量 | 0 |
+| 最近 14 天独立访问者 | 0 |
+| 最近 14 天克隆次数 | 0 |
+| 最近 14 天独立克隆者 | 0 |
+| 累计访问量（自 2026-12-05 起记录） | 0 |
+
+| Release | 资产数 | 下载次数 |
+|---|---:|---:|
+| v1.0.7 | 5 | 1 |
+
+| Release | 资产 | 下载次数 |
+|---|---|---:|
+| v1.0.7 | `latest.json` | 0 |
+| v1.0.7 | `NIGHTMCQQBotBridge-1.0.7-source.zip` | 0 |
+| v1.0.7 | `NIGHTMCQQBotBridge-1.0.7.zip` | 0 |
+| v1.0.7 | `NIGHTMCQQBotBridge-v1.0.7-portable.zip` | 1 |
+| v1.0.7 | `SHA256SUMS.txt` | 0 |
+
+<!-- STATS:END -->
