@@ -841,7 +841,7 @@ A：官方事件、字段提取、错误码翻译、intents 计算都集中在 `
 口径：Release 资产下载次数为 GitHub 累计计数（同一人多次下载会重复计）；仓库访问量 / 独立访问者 / 克隆数来自 GitHub traffic 接口，只保留最近 14 天，「累计访问量」从本统计开始记录之日算起（历史数据无法补回）。
 
 <!-- STATS:START -->
-*自动更新于 2026-12-18 17:23 UTC，数据来自 GitHub API（Release 资产下载次数、仓库访问流量，流量只保留最近 14 天）。*
+*自动更新于 2026-12-18 18:45 UTC，数据来自 GitHub API（Release 资产下载次数、仓库访问流量，流量只保留最近 14 天）。*
 
 | 指标 | 数值 |
 |---|---:|
@@ -854,10 +854,16 @@ A：官方事件、字段提取、错误码翻译、intents 计算都集中在 `
 
 | Release | 资产数 | 下载次数 |
 |---|---:|---:|
+| v1.0.8 | 5 | 0 |
 | v1.0.7 | 5 | 1 |
 
 | Release | 资产 | 下载次数 |
 |---|---|---:|
+| v1.0.8 | `latest.json` | 0 |
+| v1.0.8 | `NIGHTMCQQBotBridge-1.0.8-source.zip` | 0 |
+| v1.0.8 | `NIGHTMCQQBotBridge-1.0.8.zip` | 0 |
+| v1.0.8 | `NIGHTMCQQBotBridge-v1.0.8-portable.zip` | 0 |
+| v1.0.8 | `SHA256SUMS.txt` | 0 |
 | v1.0.7 | `latest.json` | 0 |
 | v1.0.7 | `NIGHTMCQQBotBridge-1.0.7-source.zip` | 0 |
 | v1.0.7 | `NIGHTMCQQBotBridge-1.0.7.zip` | 0 |
