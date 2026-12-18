@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# 运行时数据与日志（首次启动自动生成）
+data/*
+!data/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# 前端
+web/node_modules/
+web/.vite/
+web/dist/*.map
+
+# 临时文件
+*.tmp
+*.broken.json
+
+# 绿色便携版自带运行时（仅存在于便携包内）
+runtime/

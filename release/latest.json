@@ -1,0 +1,7 @@
+{
+  "version": "1.0.7",
+  "url": "NIGHTMCQQBotBridge-1.0.7.zip",
+  "sha256": "ced3379cf31e76738fc97c66b59c917ce6d672206e4e9a27ef64e3126c15e6c3",
+  "notes": "v1.0.7\n\n- 项目更名为 NIGHTMCQQBotBridge\n- 新增绿色便携版（自带 Python 运行时，解压即用）\n- 在线对话支持引用回复（官方 message_reference，失败自动去掉引用重发）\n- 掉线提示以系统行显示在对应群/私聊对话中\n- 包含 v1.0.1 ~ v1.0.6 的全部功能与修复",
+  "published_at": "2026-12-18T16:37:43Z"
+}
